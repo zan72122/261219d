@@ -1,0 +1,3684 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<title>まねして ぜんいん おなじ うごき</title>
+<style>
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+    -webkit-user-select: none;
+    user-select: none;
+    -webkit-touch-callout: none;
+  }
+  html, body {
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: #231f33;
+    touch-action: none;
+    font-family: "Hiragino Maru Gothic ProN", "Rounded Mplus 1c", sans-serif;
+  }
+  #wrap {
+    width: 100vw;
+    height: 100vh;
+    height: 100dvh;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: radial-gradient(circle at center, #352f4d 0%, #1a1726 100%);
+  }
+  canvas {
+    display: block;
+    touch-action: none;
+    border-radius: 18px;
+    box-shadow: 0 16px 48px rgba(0, 0, 0, 0.48);
+  }
+</style>
+</head>
+<body>
+<div id="wrap">
+  <canvas id="game"></canvas>
+</div>
+<script>
+(() => {
+  'use strict';
+
+  const canvas = document.getElementById('game');
+  const ctx = canvas.getContext('2d');
+
+  // Virtual resolution tailored for iPad Pro 2020 landscape
+  const VW = 1200;
+  const VH = 850;
+  const TOP_H = 68;
+  const FLOOR_Y = 766;
+  const TRAY_Y = 772;
+  const ROOM_L = 34;
+  const ROOM_R = 1166;
+
+  // 1.5x Larger Cats
+  const CAT_W = 64;
+  const CAT_H = 58;
+  const MAX_LIFT = 104;
+  const GRAVITY = 1020;
+
+  // Assisted Cat Ladder Pad coordinates (right unit under High Fish Shelf)
+  const LADDER_ZONE = { x: 948, y: 656, w: 178, centerX: 1034 };
+
+  let dpr = Math.min(window.devicePixelRatio || 1, 2);
+
+  function resize() {
+    dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const ww = window.innerWidth;
+    const wh = window.innerHeight;
+    const scale = Math.min(ww / VW, wh / VH);
+    canvas.style.width = Math.floor(VW * scale) + 'px';
+    canvas.style.height = Math.floor(VH * scale) + 'px';
+    canvas.width = Math.floor(VW * dpr);
+    canvas.height = Math.floor(VH * dpr);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+  window.addEventListener('resize', resize);
+  window.addEventListener('orientationchange', () => setTimeout(resize, 120));
+  document.addEventListener('gesturestart', e => e.preventDefault(), { passive: false });
+  document.addEventListener('contextmenu', e => e.preventDefault());
+  resize();
+
+  // ---------------- Web Audio Synthesizer (Zero External Resources) ----------------
+  let audioCtx = null;
+  let soundOn = true;
+
+  function ensureAudio() {
+    if (!soundOn) return null;
+    if (!audioCtx) {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (AC) audioCtx = new AC();
+    }
+    if (audioCtx && audioCtx.state === 'suspended') {
+      audioCtx.resume().catch(() => {});
+    }
+    return audioCtx;
+  }
+
+  function playTone(freq, endFreq, dur, type = 'sine', vol = 0.12, delay = 0) {
+    const ac = ensureAudio();
+    if (!ac) return;
+    const t0 = ac.currentTime + delay;
+    const osc = ac.createOscillator();
+    const gain = ac.createGain();
+    osc.type = type;
+    osc.frequency.setValueAtTime(Math.max(40, freq), t0);
+    if (endFreq && endFreq !== freq) {
+      osc.frequency.exponentialRampToValueAtTime(Math.max(40, endFreq), t0 + dur);
+    }
+    gain.gain.setValueAtTime(0.0001, t0);
+    gain.gain.linearRampToValueAtTime(vol, t0 + Math.min(0.02, dur * 0.25));
+    gain.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+    osc.connect(gain);
+    gain.connect(ac.destination);
+    osc.start(t0);
+    osc.stop(t0 + dur + 0.02);
+  }
+
+  function sfxMeow(pitch = 1, vol = 0.1) {
+    playTone(510 * pitch, 760 * pitch, 0.11, 'triangle', vol, 0);
+    playTone(760 * pitch, 450 * pitch, 0.17, 'triangle', vol * 0.85, 0.09);
+  }
+
+  function sfxJump() {
+    playTone(320, 640, 0.14, 'sine', 0.09, 0);
+  }
+
+  function sfxSneeze() {
+    playTone(620, 920, 0.07, 'triangle', 0.07, 0);
+    playTone(880, 240, 0.13, 'sawtooth', 0.06, 0.08);
+  }
+
+  function sfxRoll() {
+    playTone(360, 520, 0.12, 'sine', 0.07, 0);
+    playTone(520, 410, 0.14, 'sine', 0.07, 0.1);
+  }
+
+  function sfxSquish() {
+    playTone(190, 130, 0.09, 'triangle', 0.07, 0);
+  }
+
+  function sfxKnock(chainIdx = 1) {
+    const notes = [523.25, 587.33, 659.25, 783.99, 880, 1046.5, 1174.66, 1318.5, 1567.98];
+    const f = notes[Math.min(chainIdx - 1, notes.length - 1)];
+    playTone(220, 115, 0.1, 'triangle', 0.13, 0);
+    playTone(f, f * 1.02, 0.22, 'sine', 0.13, 0.02);
+  }
+
+  function sfxSpill() {
+    playTone(290, 155, 0.12, 'sine', 0.08, 0);
+  }
+
+  function sfxButton() {
+    playTone(587.33, 880, 0.12, 'sine', 0.14, 0);
+    playTone(880, 1174.66, 0.22, 'triangle', 0.13, 0.08);
+  }
+
+  function sfxDecoration() {
+    [523.25, 659.25, 783.99, 1046.5].forEach((f, i) => playTone(f, f, 0.22, 'sine', 0.1, i * 0.05));
+  }
+
+  function sfxKey() {
+    playTone(987.77, 1318.5, 0.14, 'sine', 0.14, 0);
+    playTone(1318.5, 1567.98, 0.22, 'sine', 0.14, 0.1);
+    playTone(1975.5, 1975.5, 0.25, 'triangle', 0.1, 0.18);
+  }
+
+  function sfxStack(depth) {
+    const base = 392 * Math.pow(1.15, depth);
+    playTone(base, base * 1.22, 0.15, 'triangle', 0.13, 0);
+  }
+
+  function sfxTumble(syncBonus = false) {
+    playTone(360, 140, 0.2, 'sawtooth', 0.07, 0);
+    playTone(180, 290, 0.16, 'sine', 0.11, 0.08);
+    if (syncBonus) {
+      [523.25, 659.25, 783.99].forEach((f, i) => playTone(f, f * 1.04, 0.18, 'triangle', 0.11, 0.12 + i * 0.05));
+    }
+  }
+
+  function sfxFishReward() {
+    [523.25, 659.25, 783.99, 1046.5, 987.77, 1046.5, 1318.5].forEach((f, i) =>
+      playTone(f, f, 0.24, 'triangle', 0.14, i * 0.08)
+    );
+  }
+
+  function sfxStageChange() {
+    [392.0, 493.88, 587.33, 783.99, 1046.5].forEach((f, i) =>
+      playTone(f, f, 0.36, 'sine', 0.11, i * 0.07)
+    );
+  }
+
+  // ---------------- 9 Distinct Cat Coats & Vivid Afterimage Colors ----------------
+  const CAT_STYLES = [
+    { body: '#ffa94d', ear: '#d97724', belly: '#fff4e6', stripe: '#c96218', eye: '#2b221e', trail: '#ff922b', pitch: 1.00 },
+    { body: '#495057', ear: '#2b3035', belly: '#f8f9fa', stripe: '#212529', eye: '#fcc419', trail: '#74c0fc', pitch: 0.92 },
+    { body: '#fff5eb', ear: '#f08c8c', belly: '#ffffff', stripe: '#e68a4e', eye: '#228be6', trail: '#ff8787', pitch: 1.12 },
+    { body: '#8fa3b8', ear: '#5c7085', belly: '#eef4fa', stripe: '#4f6275', eye: '#2b8a3e', trail: '#63e6be', pitch: 0.96 },
+    { body: '#f3d4b0', ear: '#7c5036', belly: '#fffaf2', stripe: '#9c6644', eye: '#1c7ed6', trail: '#ffd43b', pitch: 1.06 },
+    { body: '#2f2d3b', ear: '#191821', belly: '#464357', stripe: '#191821', eye: '#ffd43b', trail: '#b197fc', pitch: 0.88 },
+    { body: '#f8bbd0', ear: '#e07a9a', belly: '#fff0f6', stripe: '#d96b8e', eye: '#364fc7', trail: '#f783ac', pitch: 1.18 },
+    { body: '#ffe07d', ear: '#e09f1f', belly: '#fffbeb', stripe: '#d98a16', eye: '#1e293b', trail: '#a9e34b', pitch: 1.04 },
+    { body: '#c5b3f0', ear: '#9378d4', belly: '#f5f0ff', stripe: '#7f63c4', eye: '#1f2937', trail: '#da77f2', pitch: 1.15 }
+  ];
+
+  // ---------------- 16 Large Readable Knockable Prop Types (>= 15) ----------------
+  const PROP_TYPES = [
+    { id: 'mug_milk',     w: 38, h: 42, body: '#60a5fa', inner: '#ffffff', spill: '#ffffff', spillType: 'liquid' },  // 0 Mug + milk
+    { id: 'mug_juice',    w: 38, h: 42, body: '#fef08a', inner: '#fb923c', spill: '#fb923c', spillType: 'liquid' },  // 1 Mug + orange juice
+    { id: 'mug_cocoa',    w: 38, h: 42, body: '#f43f5e', inner: '#78350f', spill: '#854d0e', spillType: 'liquid' },  // 2 Mug + cocoa
+    { id: 'plant_leaf',   w: 42, h: 48, body: '#c96a42', inner: '#22c55e', spill: '#5c3a21', spillType: 'plant' },   // 3 Potted plant
+    { id: 'plant_flower', w: 42, h: 50, body: '#b45309', inner: '#f43f5e', spill: '#5c3a21', spillType: 'flower' },  // 4 Potted tulip
+    { id: 'books_red',    w: 42, h: 44, body: '#ef4444', inner: '#3b82f6', spill: '#fffbeb', spillType: 'books' },   // 5 Red/blue books
+    { id: 'books_green',  w: 42, h: 44, body: '#10b981', inner: '#f59e0b', spill: '#fffbeb', spillType: 'books' },   // 6 Green/gold books
+    { id: 'teapot',       w: 46, h: 40, body: '#a78bfa', inner: '#ede9fe', spill: '#d97706', spillType: 'liquid' },  // 7 Teapot
+    { id: 'watering_can', w: 48, h: 40, body: '#34d399', inner: '#a7f3d0', spill: '#38bdf8', spillType: 'liquid' },  // 8 Watering can
+    { id: 'jam_jar',      w: 36, h: 42, body: '#fda4af', inner: '#e11d48', spill: '#e11d48', spillType: 'jam' },     // 9 Jam jar
+    { id: 'yarn_basket',  w: 44, h: 38, body: '#d97706', inner: '#ec4899', spill: '#ec4899', spillType: 'yarn' },    // 10 Yarn basket
+    { id: 'water_bowl',   w: 44, h: 34, body: '#bae6fd', inner: '#38bdf8', spill: '#38bdf8', spillType: 'liquid' },  // 11 Water bowl
+    { id: 'cereal_box',   w: 38, h: 46, body: '#fbbf24', inner: '#ef4444', spill: '#fde047', spillType: 'puffs' },   // 12 Cereal box
+    { id: 'paint_bucket', w: 38, h: 42, body: '#e2e8f0', inner: '#8b5cf6', spill: '#8b5cf6', spillType: 'liquid' },  // 13 Paint bucket
+    { id: 'cookie_jar',   w: 40, h: 44, body: '#fde68a', inner: '#92400e', spill: '#b45309', spillType: 'puffs' },   // 14 Cookie jar
+    { id: 'star_bottle',  w: 36, h: 46, body: '#818cf8', inner: '#fef08a', spill: '#fde047', spillType: 'stars' }    // 15 Star bottle
+  ];
+
+  // ---------------- 4 Distinct Scene Stages (Collision Shelf Coordinates Unchanged!) ----------------
+  const STAGES = [
+    {
+      id: 'morning', // 朝の台所: タイル壁＋食器棚
+      catsCount: 3,
+      starGoalNext: 2,
+      windowX: 455, windowY: 108, windowW: 255, windowH: 156,
+      propPalette: [0, 1, 9, 7, 3, 12, 2, 14, 0, 9, 4, 11, 7, 1, 12, 3],
+      shelves: [
+        { x: 958, y: 458, w: 162, h: 18, solid: false, isFishShelf: true },
+        { x: 948, y: 656, w: 180, h: 110, solid: true, isLadderPad: true },
+        { x: 1126, y: 476, w: 30, h: 180, solid: true, isWallStop: true },
+        { x: 822, y: 710, w: 126, h: 16, solid: false, isStep: true },
+        { x: 738, y: 656, w: 132, h: 16, solid: false, isStep: true },
+        { x: 668, y: 586, w: 132, h: 16, solid: false, isStep: true },
+        { x: 56,  y: 636, w: 235, h: 18, solid: false, isLower: true },
+        { x: 76,  y: 500, w: 220, h: 16, solid: false },
+        { x: 58,  y: 364, w: 196, h: 16, solid: false },
+        { x: 350, y: 636, w: 245, h: 18, solid: false, isLower: true },
+        { x: 365, y: 500, w: 240, h: 16, solid: false },
+        { x: 395, y: 364, w: 225, h: 16, solid: false },
+        { x: 312, y: 526, w: 24, h: 110, solid: true, isDivider: true },
+        { x: 54,  y: 224, w: 202, h: 18, solid: true, isAlcoveTop: true }
+      ],
+      gate: { x: 236, y: 242, w: 18, h: 122 },
+      keyPos: { x: 734, y: 540 },
+      fishPos: { x: 1038, y: 424 },
+      buttons: [
+        { x: 245, y: 766, color: '#ef4444' },
+        { x: 545, y: 636, color: '#3b82f6' },
+        { x: 878, y: 710, color: '#10b981' },
+        { x: 225, y: 500, color: '#a855f7' },
+        { x: 515, y: 364, color: '#eab308' },
+        { x: 135, y: 364, color: '#f97316', bonus: true }
+      ],
+      spawns: [
+        { x: 400, y: 708 },
+        { x: 395, y: 578 },
+        { x: 105, y: 578 }
+      ],
+      propSpots: [
+        { x: 225, y: 636 }, { x: 270, y: 636 },
+        { x: 130, y: 500 }, { x: 266, y: 500 },
+        { x: 100, y: 364 }, { x: 196, y: 364 },
+        { x: 505, y: 636 }, { x: 575, y: 636 },
+        { x: 425, y: 500 }, { x: 515, y: 500 }, { x: 582, y: 500 },
+        { x: 435, y: 364 }, { x: 585, y: 364 },
+        { x: 706, y: 586 }, { x: 795, y: 656 },
+        { x: 530, y: 766 }
+      ]
+    },
+    {
+      id: 'noon', // 昼のリビング: 壁紙＋本棚とソファの背もたれ
+      catsCount: 5,
+      starGoalNext: 5,
+      windowX: 450, windowY: 106, windowW: 270, windowH: 162,
+      propPalette: [5, 6, 3, 4, 10, 0, 7, 13, 5, 6, 3, 10, 4, 11, 14, 1],
+      shelves: [
+        { x: 958, y: 458, w: 162, h: 18, solid: false, isFishShelf: true },
+        { x: 948, y: 656, w: 180, h: 110, solid: true, isLadderPad: true },
+        { x: 1126, y: 476, w: 30, h: 180, solid: true, isWallStop: true },
+        { x: 822, y: 710, w: 126, h: 16, solid: false, isStep: true },
+        { x: 736, y: 656, w: 134, h: 16, solid: false, isStep: true },
+        { x: 666, y: 586, w: 134, h: 16, solid: false, isStep: true },
+        { x: 56,  y: 636, w: 232, h: 18, solid: false, isLower: true },
+        { x: 76,  y: 500, w: 222, h: 16, solid: false },
+        { x: 58,  y: 364, w: 200, h: 16, solid: false },
+        { x: 348, y: 636, w: 250, h: 18, solid: false, isLower: true },
+        { x: 362, y: 500, w: 244, h: 16, solid: false },
+        { x: 392, y: 364, w: 230, h: 16, solid: false },
+        { x: 306, y: 516, w: 24, h: 120, solid: true, isDivider: true },
+        { x: 54,  y: 224, w: 206, h: 18, solid: true, isAlcoveTop: true }
+      ],
+      gate: { x: 240, y: 242, w: 18, h: 122 },
+      keyPos: { x: 580, y: 318 },
+      fishPos: { x: 1038, y: 424 },
+      buttons: [
+        { x: 210, y: 766, color: '#ef4444' },
+        { x: 475, y: 636, color: '#3b82f6' },
+        { x: 880, y: 710, color: '#10b981' },
+        { x: 195, y: 500, color: '#a855f7' },
+        { x: 455, y: 364, color: '#eab308' },
+        { x: 138, y: 364, color: '#f97316', bonus: true }
+      ],
+      spawns: [
+        { x: 390, y: 708 },
+        { x: 385, y: 578 },
+        { x: 105, y: 578 },
+        { x: 755, y: 598 },
+        { x: 410, y: 442 }
+      ],
+      propSpots: [
+        { x: 215, y: 636 }, { x: 266, y: 636 },
+        { x: 125, y: 500 }, { x: 268, y: 500 },
+        { x: 96,  y: 364 }, { x: 202, y: 364 },
+        { x: 525, y: 636 }, { x: 580, y: 636 },
+        { x: 495, y: 500 }, { x: 545, y: 500 }, { x: 588, y: 500 },
+        { x: 415, y: 364 }, { x: 530, y: 364 },
+        { x: 704, y: 586 }, { x: 842, y: 656 },
+        { x: 540, y: 766 }
+      ]
+    },
+    {
+      id: 'evening', // 夕方の庭: 室内窓・時計なし！夕焼け空・木の柵・芝生＋木の枝・レンガ塀・ウッドデッキの段
+      catsCount: 7,
+      starGoalNext: 8,
+      outdoor: true,
+      propPalette: [3, 4, 8, 11, 9, 1, 13, 10, 3, 4, 8, 11, 9, 2, 14, 15],
+      shelves: [
+        { x: 958, y: 458, w: 162, h: 18, solid: false, isFishShelf: true },
+        { x: 948, y: 656, w: 180, h: 110, solid: true, isLadderPad: true },
+        { x: 1126, y: 476, w: 30, h: 180, solid: true, isWallStop: true },
+        { x: 822, y: 710, w: 126, h: 16, solid: false, isStep: true },
+        { x: 736, y: 656, w: 134, h: 16, solid: false, isStep: true },
+        { x: 666, y: 586, w: 134, h: 16, solid: false, isStep: true },
+        { x: 56,  y: 636, w: 232, h: 18, solid: false, isLower: true },
+        { x: 76,  y: 500, w: 222, h: 16, solid: false },
+        { x: 58,  y: 364, w: 200, h: 16, solid: false },
+        { x: 348, y: 636, w: 248, h: 18, solid: false, isLower: true },
+        { x: 362, y: 500, w: 244, h: 16, solid: false },
+        { x: 392, y: 364, w: 232, h: 16, solid: false },
+        { x: 622, y: 626, w: 24, h: 140, solid: true, isDivider: true },
+        { x: 54,  y: 224, w: 206, h: 18, solid: true, isAlcoveTop: true }
+      ],
+      gate: { x: 240, y: 242, w: 18, h: 122 },
+      keyPos: { x: 112, y: 454 },
+      fishPos: { x: 1038, y: 424 },
+      buttons: [
+        { x: 175, y: 766, color: '#ef4444' },
+        { x: 490, y: 636, color: '#3b82f6' },
+        { x: 880, y: 710, color: '#10b981' },
+        { x: 430, y: 500, color: '#a855f7' },
+        { x: 555, y: 364, color: '#eab308' },
+        { x: 138, y: 364, color: '#f97316', bonus: true }
+      ],
+      spawns: [
+        { x: 380, y: 708 },
+        { x: 380, y: 578 },
+        { x: 100, y: 578 },
+        { x: 690, y: 528 },
+        { x: 760, y: 598 },
+        { x: 840, y: 652 },
+        { x: 195, y: 442 }
+      ],
+      propSpots: [
+        { x: 215, y: 636 }, { x: 266, y: 636 },
+        { x: 165, y: 500 }, { x: 268, y: 500 },
+        { x: 96,  y: 364 }, { x: 202, y: 364 },
+        { x: 530, y: 636 }, { x: 580, y: 636 },
+        { x: 388, y: 500 }, { x: 520, y: 500 }, { x: 585, y: 500 },
+        { x: 422, y: 364 }, { x: 500, y: 364 },
+        { x: 765, y: 586 }, { x: 845, y: 656 },
+        { x: 520, y: 766 }
+      ]
+    },
+    {
+      id: 'night', // 夜の寝室: 星空の窓＋ベッドやクッションの棚
+      catsCount: 9,
+      starGoalNext: 99,
+      windowX: 410, windowY: 96, windowW: 345, windowH: 185,
+      propPalette: [15, 5, 6, 2, 10, 0, 7, 14, 15, 5, 6, 10, 3, 12, 13, 11],
+      shelves: [
+        { x: 958, y: 458, w: 162, h: 18, solid: false, isFishShelf: true },
+        { x: 948, y: 656, w: 180, h: 110, solid: true, isLadderPad: true },
+        { x: 1126, y: 476, w: 30, h: 180, solid: true, isWallStop: true },
+        { x: 822, y: 710, w: 126, h: 16, solid: false, isStep: true },
+        { x: 736, y: 656, w: 134, h: 16, solid: false, isStep: true },
+        { x: 666, y: 586, w: 134, h: 16, solid: false, isStep: true },
+        { x: 56,  y: 636, w: 232, h: 18, solid: false, isLower: true },
+        { x: 76,  y: 500, w: 222, h: 16, solid: false },
+        { x: 58,  y: 364, w: 200, h: 16, solid: false },
+        { x: 348, y: 636, w: 250, h: 18, solid: false, isLower: true },
+        { x: 362, y: 500, w: 244, h: 16, solid: false },
+        { x: 392, y: 364, w: 232, h: 16, solid: false },
+        { x: 306, y: 520, w: 24, h: 116, solid: true, isDivider: true },
+        { x: 54,  y: 224, w: 206, h: 18, solid: true, isAlcoveTop: true }
+      ],
+      gate: { x: 240, y: 242, w: 18, h: 122 },
+      keyPos: { x: 565, y: 454 },
+      fishPos: { x: 1038, y: 424 },
+      buttons: [
+        { x: 185, y: 766, color: '#ef4444' },
+        { x: 470, y: 636, color: '#3b82f6' },
+        { x: 880, y: 710, color: '#10b981' },
+        { x: 185, y: 500, color: '#a855f7' },
+        { x: 465, y: 364, color: '#eab308' },
+        { x: 138, y: 364, color: '#f97316', bonus: true }
+      ],
+      spawns: [
+        { x: 375, y: 708 },
+        { x: 505, y: 708 },
+        { x: 375, y: 578 },
+        { x: 98,  y: 578 },
+        { x: 688, y: 528 },
+        { x: 758, y: 598 },
+        { x: 838, y: 652 },
+        { x: 405, y: 442 },
+        { x: 495, y: 306 }
+      ],
+      propSpots: [
+        { x: 215, y: 636 }, { x: 266, y: 636 },
+        { x: 118, y: 500 }, { x: 268, y: 500 },
+        { x: 96,  y: 364 }, { x: 202, y: 364 },
+        { x: 525, y: 636 }, { x: 580, y: 636 },
+        { x: 490, y: 500 }, { x: 538, y: 500 }, { x: 586, y: 500 },
+        { x: 418, y: 364 }, { x: 572, y: 364 },
+        { x: 765, y: 586 }, { x: 845, y: 656 },
+        { x: 625, y: 766 }
+      ]
+    }
+  ];
+
+  // ---------------- Game State ----------------
+  let stageIdx = 0;
+  let maxUnlockedStage = 0;
+  let earnedStars = [];
+  let unlockedDecorCount = 0;
+  const MAX_UNLOCK_DECORS = 16;
+
+  let cats = [];
+  let afterimages = [];
+  let syncRings = [];       // Thin glowing sync rings flying from lead cat to clones!
+  let roomTraces = [];      // Persistent stage-long puddles, jam stains, soil, tipped pots & cups!
+  let shelfSmudges = [];    // Persistent shelf-edge stains where items were knocked off!
+  let props = [];
+  let buttons = [];
+  let gate = null;
+  let keyObj = null;
+  let highFish = null;
+
+  let collection = [];
+  let flyingIcons = [];
+  let particles = [];
+  let syncArcs = [];
+  let floatingBadges = [];
+
+  let worldTime = 0;
+  let idleTime = 0;
+  let showHandHint = true;
+  let stageTransitionAlpha = 0;
+
+  // Smoothed drag velocity vector for simultaneous whole-body/face/tail lean & stretch!
+  let dragDeformX = 0;
+  let dragDeformY = 0;
+  let syncRingCooldown = 0;
+
+  // Shared group facial reaction when ANY cat knocks something down!
+  let globalReactionTimer = 0;
+  let globalReactionMode = 'shock'; // 'shock' (びっくり目) or 'innocent' (とぼけ顔)
+  let knockToggle = 0;
+
+  // Synchronized Poses & Idle Auto-Sync Trick Routine
+  let syncStretchTimer = 0;
+  let syncJumpTimer = 0;
+  let trailSpawnAccum = 0;
+
+  let nextIdleTrickTime = 5.2;
+  let idleTrickIndex = 0;
+  let scheduledActions = []; // Tiny ripple-delayed clone sync actions during idle tricks
+
+  // Chain & Ladder tracking
+  let chainCount = 0;
+  let chainTimer = 0;
+  let lastKnockerCat = null;
+  let currentMaxStack = 1;
+  let announcedStack3 = false;
+
+  // Pointer drag state
+  let activePointerId = null;
+  let isDragging = false;
+  let leadCat = null;
+  let lastPtr = { x: 0, y: 0 };
+  let pullDownAccum = 0;
+
+  function makeCat(idx, x, y) {
+    const st = CAT_STYLES[idx % CAT_STYLES.length];
+    return {
+      idx,
+      x,
+      y,
+      w: CAT_W,
+      h: CAT_H,
+      vy: 0,
+      facing: 1,
+      grounded: false,
+      ridingOn: null,
+      liftUsed: 0,
+      hoverTimer: 0,
+      dropThroughTimer: 0,
+      ladderCooldown: 0,
+      fallStartY: y,
+      // Wall-squish flat face + sweat state!
+      wallSquishTimer: 0,
+      wallSquishDir: 1,
+      squishSoundCooldown: 0,
+      // Idle & Tumble trick states
+      tumbleTimer: 0,
+      sneezeWindup: 0,
+      sneezeBurst: 0,
+      rollTimer: 0,
+      rollDir: 1,
+      idleVx: 0,
+      happyTimer: 0,
+      blinkTimer: 1.5 + Math.random() * 3.5,
+      blinkDur: 0,
+      phase: Math.random() * Math.PI * 2,
+      walkCycle: 0,
+      ringFlash: 0,
+      style: st
+    };
+  }
+
+  function makeProp(spotIdx, x, shelfY, typeIdx) {
+    const pt = PROP_TYPES[typeIdx % PROP_TYPES.length];
+    return {
+      spotIdx,
+      homeX: x,
+      homeShelfY: shelfY,
+      x: x - pt.w * 0.5,
+      y: shelfY - pt.h,
+      w: pt.w,
+      h: pt.h,
+      typeIdx: typeIdx % PROP_TYPES.length,
+      type: pt,
+      knocked: false,
+      bakedToTrace: false,
+      spillDir: 1,
+      vx: 0,
+      vy: 0,
+      angle: 0,
+      targetAngle: 0,
+      respawnTimer: 0,
+      popScale: 1
+    };
+  }
+
+  function loadStage(idx, smooth = false) {
+    stageIdx = idx;
+    const st = STAGES[stageIdx];
+    if (smooth) {
+      stageTransitionAlpha = 0.8;
+      sfxStageChange();
+    }
+
+    cats = [];
+    for (let i = 0; i < st.catsCount; i++) {
+      const sp = st.spawns[i % st.spawns.length];
+      const c = makeCat(i, sp.x, sp.y);
+      c.happyTimer = 0.85;
+      cats.push(c);
+    }
+    leadCat = cats[0];
+    afterimages = [];
+    syncRings = [];
+    roomTraces = [];   // Persistent traces belong to this stage and stay until stage changes!
+    shelfSmudges = [];
+    scheduledActions = [];
+    dragDeformX = 0;
+    dragDeformY = 0;
+    globalReactionTimer = 0;
+
+    props = st.propSpots.map((sp, i) => {
+      const p = makeProp(i, sp.x, sp.y, st.propPalette[i % st.propPalette.length]);
+      p.popScale = 0.25;
+      return p;
+    });
+
+    buttons = st.buttons.map((b, i) => ({
+      idx: i,
+      x: b.x,
+      y: b.y,
+      w: 54,
+      h: 17,
+      color: b.color,
+      bonus: !!b.bonus,
+      pressed: false,
+      cooldown: 0,
+      pressAnim: 0
+    }));
+
+    gate = {
+      x: st.gate.x,
+      y: st.gate.y,
+      w: st.gate.w,
+      h: st.gate.h,
+      locked: true,
+      openProgress: 0
+    };
+    keyObj = {
+      x: st.keyPos.x,
+      y: st.keyPos.y,
+      homeX: st.keyPos.x,
+      homeY: st.keyPos.y,
+      collected: false,
+      flyT: 0
+    };
+
+    highFish = {
+      x: st.fishPos.x,
+      y: st.fishPos.y,
+      caught: false,
+      respawnTimer: 0,
+      feastTimer: 0
+    };
+
+    isDragging = false;
+    activePointerId = null;
+    announcedStack3 = false;
+    nextIdleTrickTime = 5.2;
+  }
+
+  loadStage(0, false);
+
+  // ---------------- Sync Rings (Lead Cat -> All Clones) ----------------
+  function emitSyncRingsFromLead() {
+    const src = leadCat || cats[0];
+    if (!src) return;
+    const sx = src.x + src.w * 0.5;
+    const sy = src.y + src.h * 0.45;
+
+    // Expanding thin halo on lead cat + traveling glowing rings to each clone!
+    syncRings.push({
+      kind: 'expand',
+      x: sx,
+      y: sy,
+      t: 0,
+      dur: 0.42
+    });
+
+    for (const c of cats) {
+      if (c === src) continue;
+      syncRings.push({
+        kind: 'link',
+        x1: sx,
+        y1: sy,
+        targetCat: c,
+        t: 0,
+        dur: 0.28
+      });
+    }
+  }
+
+  // ---------------- Particles, Stars & Bottom Collection Helpers ----------------
+  function spawnBurst(x, y, color, count = 12, speed = 180) {
+    for (let i = 0; i < count; i++) {
+      const ang = (Math.PI * 2 * i) / count + (Math.random() - 0.5) * 0.4;
+      const spd = speed * (0.45 + Math.random() * 0.75);
+      particles.push({
+        x,
+        y,
+        vx: Math.cos(ang) * spd,
+        vy: Math.sin(ang) * spd - 45,
+        r: 4 + Math.random() * 5,
+        color,
+        life: 0.55 + Math.random() * 0.4,
+        maxLife: 0.95,
+        star: Math.random() < 0.5
+      });
+    }
+  }
+
+  function getEarnedStarPos(idx) {
+    const spacing = earnedStars.length > 10 ? Math.max(22, Math.floor(380 / earnedStars.length)) : 38;
+    return {
+      x: 605 + idx * spacing,
+      y: 34
+    };
+  }
+
+  function addStar(fromX, fromY, amount = 1) {
+    for (let k = 0; k < amount; k++) {
+      const targetPos = getEarnedStarPos(earnedStars.length + k);
+      flyingIcons.push({
+        kind: 'star',
+        x: fromX + k * 18,
+        y: fromY,
+        tx: Math.min(1015, targetPos.x),
+        ty: targetPos.y,
+        t: 0,
+        dur: 0.52 + k * 0.1,
+        onArrive: () => {
+          earnedStars.push({ pop: 1.85 });
+          for (let u = 0; u < 2; u++) {
+            if (unlockedDecorCount < MAX_UNLOCK_DECORS) {
+              unlockedDecorCount++;
+              const dSpot = getDecorCenter(unlockedDecorCount);
+              spawnBurst(dSpot.x, dSpot.y, '#fde047', 12, 180);
+            }
+          }
+          sfxDecoration();
+          checkStageAdvance();
+        }
+      });
+    }
+  }
+
+  function checkStageAdvance() {
+    const st = STAGES[stageIdx];
+    if (stageIdx < STAGES.length - 1 && earnedStars.length >= st.starGoalNext) {
+      maxUnlockedStage = Math.max(maxUnlockedStage, stageIdx + 1);
+      loadStage(stageIdx + 1, true);
+    }
+  }
+
+  // Pure icon lineup across the entire bright bottom shelf (NO left numeric box!)
+  function getTraySlotPos(idx) {
+    const startX = 46;
+    const slotW = 54;
+    const maxCols = 21;
+    const col = idx % maxCols;
+    return {
+      x: startX + col * slotW,
+      y: TRAY_Y + 41
+    };
+  }
+
+  function addCollectionItem(fromX, fromY, typeIdx, isGoldenFish = false) {
+    const maxVisible = 21;
+    const visibleIdx = Math.min(collection.length, maxVisible - 1);
+    const slotPos = getTraySlotPos(visibleIdx);
+    flyingIcons.push({
+      kind: isGoldenFish ? 'fish' : 'prop',
+      typeIdx,
+      x: fromX,
+      y: fromY,
+      tx: slotPos.x,
+      ty: slotPos.y,
+      t: 0,
+      dur: 0.58,
+      onArrive: () => {
+        collection.push({
+          kind: isGoldenFish ? 'fish' : 'prop',
+          typeIdx,
+          pop: 1.55
+        });
+      }
+    });
+  }
+
+  function getDecorCenter(idx) {
+    const pts = [
+      { x: 200, y: 112 }, { x: 960, y: 112 }, { x: 335, y: 142 }, { x: 580, y: 758 },
+      { x: 1090, y: 250 }, { x: 600, y: 90 }, { x: 880, y: 148 }, { x: 280, y: 756 },
+      { x: 585, y: 170 }, { x: 1038, y: 705 }, { x: 755, y: 142 }, { x: 388, y: 162 },
+      { x: 945, y: 222 }, { x: 445, y: 168 }, { x: 685, y: 312 }, { x: 585, y: 120 }
+    ];
+    return pts[(idx - 1) % pts.length];
+  }
+
+  function recordCatAfterimages(poseName) {
+    for (const c of cats) {
+      if (c.wallSquishTimer > 0.05) continue;
+      afterimages.push({
+        x: c.x + c.w * 0.5,
+        y: c.y + c.h,
+        facing: c.facing,
+        leanX: dragDeformX,
+        leanY: dragDeformY,
+        pose: poseName,
+        color: c.style.trail,
+        life: 0.28,
+        maxLife: 0.28
+      });
+    }
+    if (afterimages.length > 95) {
+      afterimages.splice(0, afterimages.length - 95);
+    }
+  }
+
+  // ---------------- Collision, Wall-Squish Detection & Copy-Cats Movement ----------------
+  function getSolidRects() {
+    const st = STAGES[stageIdx];
+    const rects = [];
+    for (const s of st.shelves) {
+      if (s.solid) rects.push(s);
+    }
+    if (gate && gate.locked) {
+      rects.push(gate);
+    }
+    return rects;
+  }
+
+  function rectOverlap(ax, ay, aw, ah, bx, by, bw, bh) {
+    return ax < bx + bw && ax + aw > bx && ay < by + bh && ay + ah > by;
+  }
+
+  function isInSameStack(catA, catB) {
+    let cur = catA;
+    const guardA = new Set();
+    while (cur && !guardA.has(cur)) {
+      if (cur === catB) return true;
+      guardA.add(cur);
+      cur = cur.ridingOn;
+    }
+    cur = catB;
+    const guardB = new Set();
+    while (cur && !guardB.has(cur)) {
+      if (cur === catA) return true;
+      guardB.add(cur);
+      cur = cur.ridingOn;
+    }
+    return false;
+  }
+
+  function tryAssistCatLadder() {
+    const padCats = cats.filter(c =>
+      c.x + c.w * 0.5 > LADDER_ZONE.x - 10 &&
+      c.x + c.w * 0.5 < LADDER_ZONE.x + LADDER_ZONE.w + 10 &&
+      c.y + c.h <= LADDER_ZONE.y + 12 &&
+      c.y + c.h >= 440 &&
+      c.grounded
+    );
+    if (padCats.length === 0) return;
+
+    let topPadCat = padCats[0];
+    for (const pc of padCats) {
+      if (pc.y < topPadCat.y) topPadCat = pc;
+    }
+    const stackDepth = computeStackDepth(topPadCat);
+    if (stackDepth >= Math.min(cats.length, 4)) return;
+
+    for (const c of cats) {
+      if (c === topPadCat || c.ladderCooldown > 0) continue;
+      if (isInSameStack(c, topPadCat)) continue;
+      const cx = c.x + c.w * 0.5;
+      const cy = c.y + c.h;
+      const nearHoriz = cx > LADDER_ZONE.x - 82 && cx < LADDER_ZONE.x + LADDER_ZONE.w + 12;
+      const nearVert = cy <= LADDER_ZONE.y + 64 && cy >= topPadCat.y - 10;
+      if (nearHoriz && nearVert) {
+        const targetY = topPadCat.y - c.h;
+        if (targetY > TOP_H + 10) {
+          c.x = topPadCat.x + (Math.random() - 0.5) * 4;
+          c.y = targetY;
+          c.vy = 0;
+          c.grounded = true;
+          c.ridingOn = topPadCat;
+          c.ladderCooldown = 0.65;
+          c.happyTimer = 0.6;
+          syncJumpTimer = 0.22;
+          sfxStack(stackDepth + 1);
+          spawnBurst(c.x + c.w * 0.5, c.y + c.h, '#fde047', 12, 150);
+          break;
+        }
+      }
+    }
+  }
+
+  function stepSingleCatHoriz(c, sdx, solids, markWallSquish) {
+    if (Math.abs(sdx) <= 0.001) return;
+    const dir = sdx > 0 ? 1 : -1;
+    c.facing = dir;
+    c.walkCycle += Math.abs(sdx) * 0.14;
+    let nx = c.x + sdx;
+    let hitWall = false;
+
+    if (nx < ROOM_L) {
+      nx = ROOM_L;
+      hitWall = true;
+    } else if (nx + c.w > ROOM_R) {
+      nx = ROOM_R - c.w;
+      hitWall = true;
+    }
+
+    for (const r of solids) {
+      if (rectOverlap(nx, c.y + 4, c.w, c.h - 8, r.x, r.y, r.w, r.h)) {
+        if (dir > 0) nx = r.x - c.w;
+        else nx = r.x + r.w;
+        hitWall = true;
+      }
+    }
+
+    for (const other of cats) {
+      if (other === c) continue;
+      if (c.y + c.h <= other.y + 18) continue;
+      if (c.y >= other.y + other.h - 14) continue;
+      if (nx + c.w > LADDER_ZONE.x - 50 && dir > 0) continue;
+      if (rectOverlap(nx, c.y + 6, c.w, c.h - 12, other.x, other.y + 6, other.w, other.h - 12)) {
+        if (dir > 0) nx = other.x - c.w;
+        else nx = other.x + other.w;
+        if (other.wallSquishTimer > 0) hitWall = true;
+      }
+    }
+
+    if (hitWall && markWallSquish && Math.abs(sdx) > 0.35) {
+      c.wallSquishTimer = 0.28;
+      c.wallSquishDir = dir;
+      if (c.squishSoundCooldown <= 0) {
+        c.squishSoundCooldown = 0.45;
+        sfxSquish();
+      }
+    }
+    c.x = nx;
+  }
+
+  function moveAllCatsByDelta(dx, dy) {
+    // Update smoothed drag deformation vector so all cats lean & stretch at the exact same angle!
+    dragDeformX = Math.max(-1, Math.min(1, dragDeformX * 0.55 + (dx / 18) * 0.75));
+    dragDeformY = Math.max(-1, Math.min(1, dragDeformY * 0.55 + (dy / 18) * 0.75));
+
+    const moveMag = Math.hypot(dx, dy);
+    if (moveMag > 1.5) {
+      trailSpawnAccum += moveMag;
+      if (trailSpawnAccum >= 18) {
+        trailSpawnAccum = 0;
+        const pose = dy < -3.5 ? 'jump' : (syncStretchTimer > 0 ? 'stretch' : 'run');
+        recordCatAfterimages(pose);
+      }
+      if (syncRingCooldown <= 0 && moveMag > 4) {
+        emitSyncRingsFromLead();
+        syncRingCooldown = 0.34;
+      }
+    }
+
+    if (dy < -2.2 && dy >= -6.5 && syncJumpTimer <= 0) {
+      syncStretchTimer = 0.22;
+    } else if (dy < -6.5) {
+      if (syncJumpTimer <= 0.05) sfxJump();
+      syncJumpTimer = 0.30;
+    }
+
+    const steps = Math.max(1, Math.ceil(Math.max(Math.abs(dx), Math.abs(dy)) / 5));
+    const sdx = dx / steps;
+    const sdy = dy / steps;
+    const solids = getSolidRects();
+
+    if (dy > 0) {
+      pullDownAccum += dy;
+      if (pullDownAccum > 34) {
+        for (const c of cats) c.dropThroughTimer = 0.24;
+        pullDownAccum = 0;
+      }
+    } else if (dy < -2) {
+      pullDownAccum = 0;
+    }
+
+    for (let stp = 0; stp < steps; stp++) {
+      if (Math.abs(sdx) > 0.001) {
+        const dir = sdx > 0 ? 1 : -1;
+        const orderX = [...cats].sort((a, b) => (dir > 0 ? b.x - a.x : a.x - b.x));
+        for (const c of orderX) {
+          stepSingleCatHoriz(c, sdx, solids, true);
+        }
+      }
+
+      if (sdy < -0.001) {
+        const orderY = [...cats].sort((a, b) => a.y - b.y);
+        for (const c of orderY) {
+          const remLift = MAX_LIFT - c.liftUsed;
+          if (remLift <= 0) continue;
+          const upAmt = Math.max(sdy, -remLift);
+          let ny = c.y + upAmt;
+
+          if (ny < TOP_H + 8) ny = TOP_H + 8;
+          for (const r of solids) {
+            if (rectOverlap(c.x + 5, ny, c.w - 10, c.h, r.x, r.y, r.w, r.h)) {
+              if (c.y >= r.y + r.h - 5) ny = r.y + r.h;
+            }
+          }
+
+          const movedUp = c.y - ny;
+          if (movedUp > 0) {
+            if (c.grounded) c.fallStartY = c.y;
+            c.y = ny;
+            c.liftUsed += movedUp;
+            c.vy = 0;
+            c.grounded = false;
+            c.ridingOn = null;
+            c.hoverTimer = 0.17;
+          }
+        }
+      }
+    }
+
+    if (dx > 0.4 || dy < -0.5) {
+      tryAssistCatLadder();
+    }
+  }
+
+  // ---------------- Idle Auto-Sync Trick Routine (くしゃみ・大ジャンプ・ゴロンと転がる) ----------------
+  function chooseIdleAimDirection() {
+    // Pick direction toward nearest unknocked prop on ANY cat's current shelf so tricks occasionally knock 1 item!
+    let bestDir = Math.random() < 0.5 ? 1 : -1;
+    let bestDist = 9999;
+    for (const c of cats) {
+      if (!c.grounded) continue;
+      const catSurfY = c.y + c.h;
+      for (const p of props) {
+        if (p.knocked || p.respawnTimer > 0) continue;
+        if (Math.abs(p.homeShelfY - catSurfY) < 18) {
+          const dx = p.homeX - (c.x + c.w * 0.5);
+          const dist = Math.abs(dx);
+          if (dist > 14 && dist < 180 && dist < bestDist) {
+            bestDist = dist;
+            bestDir = dx >= 0 ? 1 : -1;
+          }
+        }
+      }
+    }
+    return bestDir;
+  }
+
+  function triggerIdleSyncRoutine() {
+    if (cats.length === 0) return;
+    const tricks = ['sneeze', 'bigjump', 'roll'];
+    const trick = tricks[idleTrickIndex % tricks.length];
+    idleTrickIndex++;
+
+    const dir = chooseIdleAimDirection();
+    const lead = leadCat || cats[0];
+
+    // Order cats starting with leadCat, then clones with a tiny comical 0.045s ripple!
+    const ordered = [lead, ...cats.filter(c => c !== lead)];
+    emitSyncRingsFromLead();
+
+    ordered.forEach((cat, i) => {
+      const delay = i * 0.045;
+      scheduledActions.push({
+        delay,
+        fn: () => {
+          cat.facing = dir;
+          if (trick === 'sneeze') {
+            cat.sneezeWindup = 0.28;
+            if (i === 0) sfxSneeze();
+          } else if (trick === 'bigjump') {
+            if (cat.grounded) {
+              cat.vy = -370;
+              cat.grounded = false;
+              cat.ridingOn = null;
+              cat.idleVx = dir * 95;
+            }
+            if (i === 0) {
+              syncJumpTimer = 0.36;
+              sfxJump();
+            }
+          } else if (trick === 'roll') {
+            cat.rollTimer = 0.54;
+            cat.rollDir = dir;
+            cat.idleVx = dir * 135;
+            if (i === 0) sfxRoll();
+          }
+        }
+      });
+    });
+  }
+
+  // ---------------- Knock Chain, Shared Reaction Faces & Persistent Traces ----------------
+  function triggerKnockChain(cat, prop) {
+    prop.knocked = true;
+    const dir = cat.facing || (prop.x + prop.w * 0.5 >= cat.x + cat.w * 0.5 ? 1 : -1);
+    prop.spillDir = dir;
+    prop.vx = dir * (90 + Math.random() * 75);
+    prop.vy = -155 - Math.random() * 55;
+    prop.targetAngle = dir * (Math.PI * 0.5);
+
+    if (chainTimer > 0) chainCount++;
+    else chainCount = 1;
+    chainTimer = 1.45;
+
+    // Switch ALL cats simultaneously to "Shocked Eyes (びっくり目)" or "Play-Innocent Face (とぼけ顔)"!
+    knockToggle++;
+    globalReactionMode = (knockToggle % 2 === 1) ? 'shock' : 'innocent';
+    globalReactionTimer = 0.95;
+
+    // Leave a persistent smudge/crumb/stain right on the shelf edge where it was knocked!
+    if (shelfSmudges.length < 48) {
+      shelfSmudges.push({
+        x: prop.homeX + dir * 8,
+        y: prop.homeShelfY,
+        color: prop.type.spill,
+        spillType: prop.type.spillType
+      });
+    }
+
+    sfxKnock(chainCount);
+    spawnBurst(prop.x + prop.w * 0.5, prop.y + prop.h * 0.5, prop.type.spill, 10, 145);
+
+    if (lastKnockerCat && lastKnockerCat !== cat && chainCount >= 2) {
+      syncArcs.push({
+        x1: lastKnockerCat.x + lastKnockerCat.w * 0.5,
+        y1: lastKnockerCat.y + 16,
+        x2: cat.x + cat.w * 0.5,
+        y2: cat.y + 16,
+        life: 0.6
+      });
+      floatingBadges.push({
+        x: cat.x + cat.w * 0.5,
+        y: cat.y - 14,
+        count: chainCount,
+        life: 0.95
+      });
+      if (chainCount === 3) {
+        addStar(cat.x + cat.w * 0.5, cat.y - 12, 1);
+      }
+    }
+    lastKnockerCat = cat;
+
+    addCollectionItem(prop.x + prop.w * 0.5, prop.y + prop.h * 0.5, prop.typeIdx, false);
+  }
+
+  function bakePersistentRoomTrace(p, landSurfaceY) {
+    // Store the spilled puddle / jam stain / scattered soil / rolled pot or cup permanently for this stage!
+    if (roomTraces.length >= 44) {
+      roomTraces.shift();
+    }
+    roomTraces.push({
+      x: Math.max(ROOM_L + 34, Math.min(ROOM_R - 34, p.x + p.w * 0.5)),
+      surfaceY: landSurfaceY,
+      dir: p.spillDir,
+      angle: p.targetAngle,
+      type: p.type,
+      w: p.w,
+      h: p.h,
+      spread: 0.2
+    });
+  }
+
+  function computeStackDepth(cat) {
+    let depth = 1;
+    let cur = cat;
+    const seen = new Set([cat]);
+    while (cur.ridingOn && !seen.has(cur.ridingOn)) {
+      seen.add(cur.ridingOn);
+      depth++;
+      cur = cur.ridingOn;
+    }
+    return depth;
+  }
+
+  function findRestingSurfaceY(px, pw, prevBottom, nextBottom) {
+    const st = STAGES[stageIdx];
+    let bestY = null;
+    if (nextBottom >= FLOOR_Y) bestY = FLOOR_Y;
+    for (const s of st.shelves) {
+      if (px + pw * 0.7 > s.x && px + pw * 0.3 < s.x + s.w) {
+        if (prevBottom <= s.y + 14 && nextBottom >= s.y) {
+          if (bestY === null || s.y < bestY) bestY = s.y;
+        }
+      }
+    }
+    return bestY;
+  }
+
+  function updatePhysics(dt) {
+    const st = STAGES[stageIdx];
+    const solids = getSolidRects();
+
+    if (!isDragging) {
+      dragDeformX *= Math.pow(0.04, dt);
+      dragDeformY *= Math.pow(0.04, dt);
+      if (Math.abs(dragDeformX) < 0.01) dragDeformX = 0;
+      if (Math.abs(dragDeformY) < 0.01) dragDeformY = 0;
+    }
+
+    if (syncRingCooldown > 0) syncRingCooldown -= dt;
+    if (globalReactionTimer > 0) globalReactionTimer -= dt;
+    if (syncStretchTimer > 0) syncStretchTimer -= dt;
+    if (syncJumpTimer > 0) syncJumpTimer -= dt;
+
+    // Scheduled ripple actions for Idle Sync Tricks
+    for (let i = scheduledActions.length - 1; i >= 0; i--) {
+      scheduledActions[i].delay -= dt;
+      if (scheduledActions[i].delay <= 0) {
+        scheduledActions[i].fn();
+        scheduledActions.splice(i, 1);
+      }
+    }
+
+    // Trigger Idle Auto-Sync Trick every ~4.3s when hands-off!
+    if (!isDragging && idleTime >= nextIdleTrickTime) {
+      triggerIdleSyncRoutine();
+      nextIdleTrickTime = idleTime + 4.3;
+    }
+
+    if (chainTimer > 0) {
+      chainTimer -= dt;
+      if (chainTimer <= 0) {
+        chainCount = 0;
+        lastKnockerCat = null;
+      }
+    }
+
+    for (let i = afterimages.length - 1; i >= 0; i--) {
+      afterimages[i].life -= dt;
+      if (afterimages[i].life <= 0) afterimages.splice(i, 1);
+    }
+
+    for (let i = syncRings.length - 1; i >= 0; i--) {
+      const r = syncRings[i];
+      r.t += dt / r.dur;
+      if (r.t >= 1) {
+        if (r.kind === 'link' && r.targetCat) {
+          r.targetCat.ringFlash = 0.25;
+        }
+        syncRings.splice(i, 1);
+      }
+    }
+
+    for (const tr of roomTraces) {
+      if (tr.spread < 1) tr.spread = Math.min(1, tr.spread + dt * 3.5);
+    }
+
+    const orderBottomFirst = [...cats].sort((a, b) => b.y - a.y);
+    let anyBigTumbleThisFrame = false;
+
+    for (const c of orderBottomFirst) {
+      if (c.dropThroughTimer > 0) c.dropThroughTimer -= dt;
+      if (c.ladderCooldown > 0) c.ladderCooldown -= dt;
+      if (c.wallSquishTimer > 0) c.wallSquishTimer -= dt;
+      if (c.squishSoundCooldown > 0) c.squishSoundCooldown -= dt;
+      if (c.tumbleTimer > 0) c.tumbleTimer -= dt;
+      if (c.happyTimer > 0) c.happyTimer -= dt;
+      if (c.ringFlash > 0) c.ringFlash -= dt;
+
+      // Idle sneeze progression: windup -> forward sneeze burst!
+      if (c.sneezeWindup > 0) {
+        c.sneezeWindup -= dt;
+        if (c.sneezeWindup <= 0) {
+          c.sneezeBurst = 0.34;
+          c.idleVx = c.facing * 170;
+          // Little sneeze puff droplets!
+          spawnBurst(c.x + c.w * 0.5 + c.facing * 28, c.y + 22, '#bae6fd', 5, 95);
+        }
+      }
+      if (c.sneezeBurst > 0) c.sneezeBurst -= dt;
+      if (c.rollTimer > 0) c.rollTimer -= dt;
+
+      // Apply autonomous horizontal motion during idle tricks (respecting walls & knocking props!)
+      if (Math.abs(c.idleVx) > 2) {
+        stepSingleCatHoriz(c, c.idleVx * dt, solids, true);
+        c.idleVx *= Math.pow(0.06, dt);
+      } else {
+        c.idleVx = 0;
+      }
+
+      c.blinkTimer -= dt;
+      if (c.blinkTimer <= 0) {
+        c.blinkDur = 0.14;
+        c.blinkTimer = 2.2 + Math.random() * 3.8;
+      }
+      if (c.blinkDur > 0) c.blinkDur -= dt;
+
+      const wasGrounded = c.grounded;
+
+      if (c.hoverTimer > 0 && isDragging) {
+        c.hoverTimer -= dt;
+      } else {
+        c.vy = Math.min(720, c.vy + GRAVITY * dt);
+      }
+
+      const prevBottom = c.y + c.h;
+      let ny = c.y + c.vy * dt;
+      const nextBottom = ny + c.h;
+
+      let landedY = null;
+      let supportCat = null;
+
+      if (c.vy >= 0) {
+        if (nextBottom >= FLOOR_Y) {
+          landedY = FLOOR_Y - c.h;
+        }
+
+        for (const s of st.shelves) {
+          if (!s.solid && c.dropThroughTimer > 0) continue;
+          if (c.x + c.w - 10 > s.x && c.x + 10 < s.x + s.w) {
+            if (prevBottom <= s.y + 12 && nextBottom >= s.y) {
+              const cand = s.y - c.h;
+              if (landedY === null || cand < landedY) landedY = cand;
+            }
+          }
+        }
+
+        for (const other of cats) {
+          if (other === c) continue;
+          const oTop = other.y;
+          if (c.x + c.w - 12 > other.x && c.x + 12 < other.x + other.w) {
+            if (prevBottom <= oTop + 16 && nextBottom >= oTop) {
+              const cand = oTop - c.h;
+              if (landedY === null || cand <= landedY) {
+                landedY = cand;
+                supportCat = other;
+              }
+            }
+          }
+        }
+      }
+
+      if (landedY !== null) {
+        const dropDist = landedY - c.fallStartY;
+        c.y = landedY;
+        c.vy = 0;
+        c.grounded = true;
+        c.ridingOn = supportCat;
+        c.liftUsed = 0;
+
+        if (supportCat && Math.abs(c.x - supportCat.x) < 34) {
+          c.x += (supportCat.x - c.x) * Math.min(1, dt * 13);
+        } else if (!supportCat && c.x + c.w * 0.5 > LADDER_ZONE.x && c.x + c.w * 0.5 < LADDER_ZONE.x + LADDER_ZONE.w && Math.abs((c.y + c.h) - LADDER_ZONE.y) < 4) {
+          const targetX = LADDER_ZONE.centerX - c.w * 0.5;
+          c.x += (targetX - c.x) * Math.min(1, dt * 7);
+        }
+
+        if (!wasGrounded && dropDist > 105 && !supportCat) {
+          c.tumbleTimer = 0.72;
+          anyBigTumbleThisFrame = true;
+        }
+        c.fallStartY = c.y;
+      } else {
+        if (wasGrounded) c.fallStartY = c.y;
+        c.y = ny;
+        c.grounded = false;
+        c.ridingOn = null;
+      }
+    }
+
+    if (anyBigTumbleThisFrame) {
+      sfxTumble(true);
+      for (const c of cats) {
+        if (!c.ridingOn && !cats.some(o => o.ridingOn === c)) {
+          c.tumbleTimer = 0.68;
+          spawnBurst(c.x + c.w * 0.5, c.y + c.h - 6, '#f9a8d4', 7, 135);
+        }
+      }
+    }
+
+    // Track Cat Ladder Height
+    let maxDepth = 1;
+    let topStackCat = null;
+    for (const c of cats) {
+      const d = computeStackDepth(c);
+      if (d > maxDepth) {
+        maxDepth = d;
+        topStackCat = c;
+      }
+    }
+    if (maxDepth > currentMaxStack && maxDepth >= 2) sfxStack(maxDepth);
+    if (maxDepth >= 3 && !announcedStack3 && topStackCat) {
+      announcedStack3 = true;
+      spawnBurst(topStackCat.x + topStackCat.w * 0.5, topStackCat.y, '#fde047', 18, 175);
+    }
+    if (maxDepth < 3) announcedStack3 = false;
+    currentMaxStack = maxDepth;
+
+    // Update Knockable Props & Bake Persistent Stage Traces on Landing
+    for (const p of props) {
+      if (p.popScale < 1) p.popScale = Math.min(1, p.popScale + dt * 4.5);
+
+      if (!p.knocked) {
+        for (const c of cats) {
+          if (rectOverlap(c.x + 4, c.y + 6, c.w - 8, c.h - 6, p.x, p.y, p.w, p.h)) {
+            triggerKnockChain(c, p);
+            break;
+          }
+        }
+      } else if (p.respawnTimer > 0) {
+        p.respawnTimer -= dt;
+        if (p.respawnTimer <= 0) {
+          p.knocked = false;
+          p.bakedToTrace = false;
+          p.x = p.homeX - p.w * 0.5;
+          p.y = p.homeShelfY - p.h;
+          p.vx = 0;
+          p.vy = 0;
+          p.angle = 0;
+          p.popScale = 0.2;
+          spawnBurst(p.homeX, p.homeShelfY - p.h * 0.5, '#fef08a', 6, 75);
+        }
+      } else if (!p.bakedToTrace) {
+        const prevBottom = p.y + p.h * 0.85;
+        p.vy += GRAVITY * 0.88 * dt;
+        p.x += p.vx * dt;
+        p.y += p.vy * dt;
+        const nextBottom = p.y + p.h * 0.85;
+
+        const diff = p.targetAngle - p.angle;
+        p.angle += diff * Math.min(1, dt * 10);
+
+        if (p.x < ROOM_L + 8) { p.x = ROOM_L + 8; p.vx *= -0.4; }
+        if (p.x + p.w > ROOM_R - 8) { p.x = ROOM_R - 8 - p.w; p.vx *= -0.4; }
+
+        let landSurfaceY = null;
+        if (p.vy > 0 && p.y + p.h > p.homeShelfY + 28) {
+          landSurfaceY = findRestingSurfaceY(p.x, p.w, prevBottom, nextBottom);
+        } else if (p.homeShelfY === FLOOR_Y && p.vy > 0 && nextBottom >= FLOOR_Y) {
+          landSurfaceY = FLOOR_Y;
+        }
+
+        if (landSurfaceY !== null) {
+          sfxSpill();
+          spawnBurst(p.x + p.w * 0.5 + p.spillDir * 22, landSurfaceY - 4, p.type.spill, 9, 115);
+          bakePersistentRoomTrace(p, landSurfaceY);
+          p.bakedToTrace = true;
+          p.respawnTimer = 9.0; // The spilled mess + tipped container stays in roomTraces all stage!
+        }
+      }
+    }
+
+    // Star Buttons
+    for (const b of buttons) {
+      if (b.cooldown > 0) {
+        b.cooldown -= dt;
+        if (b.cooldown <= 0) {
+          b.pressed = false;
+          spawnBurst(b.x, b.y - 8, b.color, 6, 80);
+        }
+      }
+      let touched = false;
+      for (const c of cats) {
+        if (rectOverlap(c.x + 4, c.y, c.w - 8, c.h + 3, b.x - b.w * 0.5, b.y - b.h, b.w, b.h + 5)) {
+          touched = true;
+          if (!b.pressed) {
+            b.pressed = true;
+            b.cooldown = 9.5;
+            for (const cat of cats) cat.happyTimer = 0.65;
+            sfxButton();
+            spawnBurst(b.x, b.y - 12, '#fde047', 16, 190);
+            addStar(b.x, b.y - 18, b.bonus ? 2 : 1);
+          }
+          break;
+        }
+      }
+      const targetAnim = (b.pressed || touched) ? 1 : 0;
+      b.pressAnim += (targetAnim - b.pressAnim) * Math.min(1, dt * 14);
+    }
+
+    // Distant Golden Key & Gate
+    if (keyObj && !keyObj.collected) {
+      for (const c of cats) {
+        const dx = (c.x + c.w * 0.5) - keyObj.x;
+        const dy = (c.y + c.h * 0.5) - keyObj.y;
+        if (dx * dx + dy * dy < 44 * 44) {
+          keyObj.collected = true;
+          keyObj.flyT = 0;
+          sfxKey();
+          spawnBurst(keyObj.x, keyObj.y, '#facc15', 18, 200);
+          for (const cat of cats) cat.happyTimer = 0.85;
+          break;
+        }
+      }
+    } else if (keyObj && keyObj.collected && gate && gate.locked) {
+      keyObj.flyT += dt * 1.9;
+      if (keyObj.flyT >= 1) {
+        gate.locked = false;
+        spawnBurst(gate.x + gate.w * 0.5, gate.y + gate.h * 0.5, '#fde047', 22, 220);
+      }
+    }
+    if (gate && !gate.locked && gate.openProgress < 1) {
+      gate.openProgress = Math.min(1, gate.openProgress + dt * 2.4);
+    }
+
+    // High Shelf Golden Fish
+    if (highFish) {
+      if (highFish.feastTimer > 0) highFish.feastTimer -= dt;
+      if (!highFish.caught) {
+        for (const c of cats) {
+          const depth = computeStackDepth(c);
+          const nearStack = depth >= 3 || currentMaxStack >= 3;
+          const dx = (c.x + c.w * 0.5) - highFish.x;
+          const dy = (c.y + 10) - highFish.y;
+          if (nearStack && dx * dx + dy * dy < 64 * 64) {
+            highFish.caught = true;
+            highFish.respawnTimer = 11;
+            highFish.feastTimer = 3.2;
+            sfxFishReward();
+            spawnBurst(highFish.x, highFish.y, '#fde047', 30, 260);
+            addCollectionItem(highFish.x, highFish.y, 0, true);
+            addStar(highFish.x, highFish.y, 2);
+            for (const cat of cats) {
+              cat.happyTimer = 2.6;
+              sfxMeow(cat.style.pitch, 0.05);
+            }
+            break;
+          }
+        }
+      } else {
+        highFish.respawnTimer -= dt;
+        if (highFish.respawnTimer <= 0) {
+          highFish.caught = false;
+          spawnBurst(highFish.x, highFish.y, '#fde047', 14, 130);
+        }
+      }
+    }
+
+    for (let i = flyingIcons.length - 1; i >= 0; i--) {
+      const f = flyingIcons[i];
+      f.t += dt / f.dur;
+      if (f.t >= 1) {
+        if (f.onArrive) f.onArrive();
+        flyingIcons.splice(i, 1);
+      }
+    }
+
+    for (const stStar of earnedStars) {
+      if (stStar.pop > 1) stStar.pop = Math.max(1, stStar.pop - dt * 2.8);
+    }
+
+    for (const item of collection) {
+      if (item.pop > 1) item.pop = Math.max(1, item.pop - dt * 2.6);
+    }
+
+    for (let i = particles.length - 1; i >= 0; i--) {
+      const p = particles[i];
+      p.life -= dt;
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      p.vy += 320 * dt;
+      if (p.life <= 0) particles.splice(i, 1);
+    }
+
+    for (let i = syncArcs.length - 1; i >= 0; i--) {
+      syncArcs[i].life -= dt;
+      if (syncArcs[i].life <= 0) syncArcs.splice(i, 1);
+    }
+
+    for (let i = floatingBadges.length - 1; i >= 0; i--) {
+      floatingBadges[i].life -= dt;
+      floatingBadges[i].y -= 30 * dt;
+      if (floatingBadges[i].life <= 0) floatingBadges.splice(i, 1);
+    }
+
+    if (stageTransitionAlpha > 0) {
+      stageTransitionAlpha = Math.max(0, stageTransitionAlpha - dt * 1.4);
+    }
+  }
+
+  // ---------------- Touch / Pointer Input ----------------
+  function clientToVirtual(clientX, clientY) {
+    const rect = canvas.getBoundingClientRect();
+    return {
+      x: ((clientX - rect.left) / rect.width) * VW,
+      y: ((clientY - rect.top) / rect.height) * VH
+    };
+  }
+
+  function respawnAllKnockedProps() {
+    for (const p of props) {
+      if (p.knocked) {
+        p.knocked = false;
+        p.bakedToTrace = false;
+        p.x = p.homeX - p.w * 0.5;
+        p.y = p.homeShelfY - p.h;
+        p.vx = 0;
+        p.vy = 0;
+        p.angle = 0;
+        p.respawnTimer = 0;
+        p.popScale = 0.25;
+        spawnBurst(p.homeX, p.homeShelfY - 16, '#fef08a', 6, 85);
+      }
+    }
+    playTone(660, 990, 0.16, 'sine', 0.11, 0);
+  }
+
+  canvas.addEventListener('pointerdown', e => {
+    e.preventDefault();
+    ensureAudio();
+    const pt = clientToVirtual(e.clientX, e.clientY);
+
+    idleTime = 0;
+    nextIdleTrickTime = 5.2;
+    scheduledActions = [];
+    showHandHint = false;
+
+    if (pt.y <= TOP_H) {
+      if (Math.hypot(pt.x - 1146, pt.y - 34) < 26) {
+        soundOn = !soundOn;
+        if (soundOn) playTone(660, 880, 0.12, 'sine', 0.12);
+        return;
+      }
+      if (Math.hypot(pt.x - 1086, pt.y - 34) < 26) {
+        respawnAllKnockedProps();
+        return;
+      }
+      for (let i = 0; i < STAGES.length; i++) {
+        const mx = 54 + i * 56;
+        const my = 34;
+        if (Math.hypot(pt.x - mx, pt.y - my) < 24 && i <= maxUnlockedStage && i !== stageIdx) {
+          loadStage(i, true);
+          return;
+        }
+      }
+      return;
+    }
+
+    if (activePointerId !== null) return;
+    activePointerId = e.pointerId;
+    try { canvas.setPointerCapture(e.pointerId); } catch (_) {}
+
+    let best = cats[0];
+    let bestDist = Infinity;
+    for (const c of cats) {
+      const cx = c.x + c.w * 0.5;
+      const cy = c.y + c.h * 0.5;
+      const d = Math.hypot(pt.x - cx, pt.y - cy);
+      if (d < bestDist) {
+        bestDist = d;
+        best = c;
+      }
+    }
+    leadCat = best;
+    isDragging = true;
+    lastPtr = pt;
+    pullDownAccum = 0;
+    syncStretchTimer = 0.20;
+    emitSyncRingsFromLead();
+    syncRingCooldown = 0.30;
+    if (leadCat) sfxMeow(leadCat.style.pitch, 0.08);
+  }, { passive: false });
+
+  canvas.addEventListener('pointermove', e => {
+    if (e.pointerId !== activePointerId || !isDragging) return;
+    e.preventDefault();
+    idleTime = 0;
+    nextIdleTrickTime = 5.2;
+    const pt = clientToVirtual(e.clientX, e.clientY);
+    const dx = Math.max(-48, Math.min(48, pt.x - lastPtr.x));
+    const dy = Math.max(-48, Math.min(48, pt.y - lastPtr.y));
+    lastPtr = pt;
+    moveAllCatsByDelta(dx, dy);
+  }, { passive: false });
+
+  function endDrag(e) {
+    if (e.pointerId !== activePointerId) return;
+    activePointerId = null;
+    isDragging = false;
+    for (const c of cats) c.hoverTimer = 0;
+  }
+  canvas.addEventListener('pointerup', endDrag);
+  canvas.addEventListener('pointercancel', endDrag);
+
+  // ---------------- Vector Drawing Helpers ----------------
+  function roundRect(x, y, w, h, r) {
+    const rr = Math.min(r, Math.abs(w) * 0.5, Math.abs(h) * 0.5);
+    ctx.beginPath();
+    ctx.moveTo(x + rr, y);
+    ctx.arcTo(x + w, y, x + w, y + h, rr);
+    ctx.arcTo(x + w, y + h, x, y + h, rr);
+    ctx.arcTo(x, y + h, x, y, rr);
+    ctx.arcTo(x, y, x + w, y, rr);
+    ctx.closePath();
+  }
+
+  function drawStarShape(cx, cy, outerR, innerR, rot = -Math.PI / 2) {
+    ctx.beginPath();
+    for (let i = 0; i < 10; i++) {
+      const r = i % 2 === 0 ? outerR : innerR;
+      const a = rot + (i * Math.PI) / 5;
+      const x = cx + Math.cos(a) * r;
+      const y = cy + Math.sin(a) * r;
+      if (i === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    }
+    ctx.closePath();
+  }
+
+  // ---------------- Stage-Specific Distinct Scene Backgrounds ----------------
+  function drawSceneBackground() {
+    if (stageIdx === 0) drawKitchenSceneBg();
+    else if (stageIdx === 1) drawLivingRoomSceneBg();
+    else if (stageIdx === 2) drawEveningGardenSceneBg(); // Outdoor! No indoor window or wall clock!
+    else drawNightBedroomSceneBg();
+
+    // Base Decoration #3: Cat Ladder Wall/Post Guide behind right Ladder Pad
+    drawCatLadderWallGuide();
+
+    // 16 Star-Unlocked Decorations
+    drawUnlockedDecorations();
+  }
+
+  // Stage 0: Morning Kitchen (タイル壁＋キッチン背景)
+  function drawKitchenSceneBg() {
+    const st = STAGES[0];
+    ctx.fillStyle = '#fff9ed';
+    ctx.fillRect(0, TOP_H, VW, FLOOR_Y - TOP_H);
+
+    // Ceramic Kitchen Tile Grid Wall!
+    const tileW = 48, tileH = 44;
+    for (let y = TOP_H; y < FLOOR_Y; y += tileH) {
+      for (let x = ROOM_L; x < ROOM_R; x += tileW) {
+        const checker = ((Math.floor(x / tileW) + Math.floor(y / tileH)) % 2 === 0);
+        ctx.fillStyle = checker ? '#fffdf7' : '#e6f7f2';
+        ctx.fillRect(x + 1, y + 1, tileW - 2, tileH - 2);
+      }
+    }
+    // Grout lines
+    ctx.strokeStyle = 'rgba(148, 184, 176, 0.38)';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    for (let x = ROOM_L; x <= ROOM_R; x += tileW) {
+      ctx.moveTo(x, TOP_H); ctx.lineTo(x, FLOOR_Y);
+    }
+    for (let y = TOP_H; y <= FLOOR_Y; y += tileH) {
+      ctx.moveTo(ROOM_L, y); ctx.lineTo(ROOM_R, y);
+    }
+    ctx.stroke();
+
+    // Kitchen range hood & hanging utensils rack on upper wall
+    ctx.fillStyle = '#cbd5e1';
+    ctx.beginPath();
+    ctx.moveTo(295, TOP_H); ctx.lineTo(355, TOP_H);
+    ctx.lineTo(385, 138); ctx.lineTo(265, 138);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = '#94a3b8';
+    ctx.fillRect(258, 138, 134, 12);
+
+    // Hanging copper frying pan & ladle
+    ctx.strokeStyle = '#64748b';
+    ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.moveTo(270, 165); ctx.lineTo(380, 165); ctx.stroke();
+    ctx.fillStyle = '#ea580c';
+    ctx.beginPath(); ctx.arc(296, 206, 17, 0, Math.PI * 2); ctx.fill();
+    ctx.fillRect(293, 165, 6, 26);
+    ctx.fillStyle = '#94a3b8';
+    ctx.fillRect(348, 165, 4, 34);
+    ctx.beginPath(); ctx.arc(350, 203, 10, 0, Math.PI); ctx.fill();
+
+    // Side baseboards & checkered kitchen linoleum floor
+    ctx.fillStyle = '#9a6b4c';
+    ctx.fillRect(0, TOP_H, ROOM_L, FLOOR_Y - TOP_H);
+    ctx.fillRect(ROOM_R, TOP_H, VW - ROOM_R, FLOOR_Y - TOP_H);
+
+    for (let x = 0; x < VW; x += 48) {
+      ctx.fillStyle = (Math.floor(x / 48) % 2 === 0) ? '#f3d9b1' : '#fff5e4';
+      ctx.fillRect(x, FLOOR_Y, 48, TRAY_Y - FLOOR_Y + 6);
+    }
+
+    drawIndoorWindow(st, '#7dd3fc', '#e0f2fe', 'morning');
+    drawWallClock(812, 160, false);
+    drawSunbeam(st, false);
+  }
+
+  // Stage 1: Noon Living Room (模様入り壁紙＋腰壁＋リビング背景)
+  function drawLivingRoomSceneBg() {
+    const st = STAGES[1];
+    const grad = ctx.createLinearGradient(0, TOP_H, 0, FLOOR_Y);
+    grad.addColorStop(0, '#eef7eb');
+    grad.addColorStop(1, '#d7ebd4');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, TOP_H, VW, FLOOR_Y - TOP_H);
+
+    // Classic Living-Room Botanical Diamond Wallpaper Pattern!
+    ctx.strokeStyle = 'rgba(116, 168, 122, 0.24)';
+    ctx.lineWidth = 2;
+    for (let y = TOP_H + 24; y < FLOOR_Y - 130; y += 56) {
+      for (let x = ROOM_L + 28; x < ROOM_R - 20; x += 56) {
+        ctx.beginPath();
+        ctx.moveTo(x, y - 16);
+        ctx.lineTo(x + 16, y);
+        ctx.lineTo(x, y + 16);
+        ctx.lineTo(x - 16, y);
+        ctx.closePath();
+        ctx.stroke();
+        ctx.fillStyle = 'rgba(134, 188, 138, 0.28)';
+        ctx.beginPath(); ctx.arc(x, y, 3.5, 0, Math.PI * 2); ctx.fill();
+      }
+    }
+
+    // Warm wooden wainscoting lower wall paneling
+    ctx.fillStyle = '#e5d3b3';
+    ctx.fillRect(ROOM_L, FLOOR_Y - 128, ROOM_R - ROOM_L, 128);
+    ctx.fillStyle = '#c4a47c';
+    ctx.fillRect(ROOM_L, FLOOR_Y - 132, ROOM_R - ROOM_L, 8);
+    ctx.strokeStyle = '#cbb08a';
+    ctx.lineWidth = 2;
+    for (let x = ROOM_L + 18; x < ROOM_R - 30; x += 72) {
+      ctx.strokeRect(x, FLOOR_Y - 114, 52, 96);
+    }
+
+    // Framed botanical picture & tall floor lamp in background
+    roundRect(294, 128, 76, 94, 6);
+    ctx.fillStyle = '#8c5a3c'; ctx.fill();
+    roundRect(302, 136, 60, 78, 4);
+    ctx.fillStyle = '#fef9c3'; ctx.fill();
+    ctx.fillStyle = '#4ade80';
+    ctx.beginPath(); ctx.ellipse(332, 180, 14, 22, -0.2, 0, Math.PI * 2); ctx.fill();
+
+    ctx.fillStyle = '#6b442a';
+    ctx.fillRect(0, TOP_H, ROOM_L, FLOOR_Y - TOP_H);
+    ctx.fillRect(ROOM_R, TOP_H, VW - ROOM_R, FLOOR_Y - TOP_H);
+
+    // Hardwood living room floor
+    ctx.fillStyle = '#c89666';
+    ctx.fillRect(0, FLOOR_Y, VW, TRAY_Y - FLOOR_Y + 6);
+    ctx.fillStyle = '#b38052';
+    for (let x = 0; x < VW; x += 84) {
+      ctx.fillRect(x, FLOOR_Y, 42, TRAY_Y - FLOOR_Y + 6);
+    }
+
+    drawIndoorWindow(st, '#38bdf8', '#bae6fd', 'noon');
+    drawWallClock(812, 160, false);
+    drawSunbeam(st, false);
+  }
+
+  // Stage 2: Evening Garden (屋外！室内窓と掛け時計を完全に消し、夕焼け空・木の柵・大木・芝生！)
+  function drawEveningGardenSceneBg() {
+    // Full-screen open Sunset Sky gradient
+    const skyG = ctx.createLinearGradient(0, TOP_H, 0, FLOOR_Y);
+    skyG.addColorStop(0, '#be185d');
+    skyG.addColorStop(0.32, '#fb7185');
+    skyG.addColorStop(0.68, '#fdba74');
+    skyG.addColorStop(1, '#fef08a');
+    ctx.fillStyle = skyG;
+    ctx.fillRect(0, TOP_H, VW, FLOOR_Y - TOP_H);
+
+    // Big glowing setting sun slowly bobbing near horizon
+    const sunY = 470 + Math.sin(worldTime * 0.3) * 8;
+    ctx.fillStyle = 'rgba(254, 240, 138, 0.28)';
+    ctx.beginPath(); ctx.arc(540, sunY, 135, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#fde047';
+    ctx.beginPath(); ctx.arc(540, sunY, 82, 0, Math.PI * 2); ctx.fill();
+
+    // Drifting sunset clouds across the whole open sky
+    for (let i = 0; i < 5; i++) {
+      const cx = ((worldTime * (14 + i * 4) + i * 250) % (VW + 180)) - 90;
+      const cy = TOP_H + 56 + (i % 3) * 58;
+      ctx.fillStyle = i % 2 === 0 ? 'rgba(254, 215, 170, 0.72)' : 'rgba(253, 164, 175, 0.65)';
+      ctx.beginPath();
+      ctx.arc(cx, cy, 26, 0, Math.PI * 2);
+      ctx.arc(cx + 26, cy - 9, 34, 0, Math.PI * 2);
+      ctx.arc(cx + 56, cy, 24, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Flying evening birds (replacing indoor clock with living outdoor sky motion!)
+    ctx.strokeStyle = '#7c2d12';
+    ctx.lineWidth = 2.5;
+    for (let b = 0; b < 4; b++) {
+      const bx = ((worldTime * (28 + b * 6) + b * 240) % (VW + 120)) - 60;
+      const by = TOP_H + 78 + b * 26 + Math.sin(worldTime * 4 + b) * 6;
+      const wing = Math.sin(worldTime * 8 + b * 1.7) * 6;
+      ctx.beginPath();
+      ctx.moveTo(bx - 11, by + wing);
+      ctx.quadraticCurveTo(bx - 4, by - 6, bx, by);
+      ctx.quadraticCurveTo(bx + 4, by - 6, bx + 11, by + wing);
+      ctx.stroke();
+    }
+
+    // Rolling distant garden hills & bushes
+    ctx.fillStyle = '#558b4e';
+    ctx.beginPath();
+    ctx.moveTo(0, FLOOR_Y);
+    ctx.quadraticCurveTo(280, 515, 580, 585);
+    ctx.quadraticCurveTo(880, 505, VW, 575);
+    ctx.lineTo(VW, FLOOR_Y);
+    ctx.closePath();
+    ctx.fill();
+
+    // Big Garden Tree Trunks on left & mid-left supporting the branch shelves!
+    ctx.fillStyle = '#6b4226';
+    ctx.fillRect(0, TOP_H, 52, FLOOR_Y - TOP_H);
+    ctx.fillRect(ROOM_R - 8, TOP_H, VW - ROOM_R + 8, FLOOR_Y - TOP_H);
+    // Leafy canopy clusters along top of garden trees
+    ctx.fillStyle = '#2e6f40';
+    for (let i = 0; i < 7; i++) {
+      ctx.beginPath();
+      ctx.arc(40 + i * 48, TOP_H + 22 + (i % 2) * 14, 38, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Wooden Picket Garden Fence (木の柵) across the backdrop!
+    const fenceTop = 588;
+    ctx.fillStyle = '#9a5b32';
+    ctx.fillRect(ROOM_L, fenceTop + 34, ROOM_R - ROOM_L, 14);
+    ctx.fillRect(ROOM_L, fenceTop + 112, ROOM_R - ROOM_L, 14);
+    for (let x = ROOM_L + 8; x < ROOM_R - 20; x += 38) {
+      ctx.fillStyle = '#b97445';
+      ctx.beginPath();
+      ctx.moveTo(x, fenceTop + 18);
+      ctx.lineTo(x + 14, fenceTop);
+      ctx.lineTo(x + 28, fenceTop + 18);
+      ctx.lineTo(x + 28, FLOOR_Y);
+      ctx.lineTo(x, FLOOR_Y);
+      ctx.closePath();
+      ctx.fill();
+      ctx.strokeStyle = '#7c4320';
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+    }
+
+    // Glowing fireflies drifting through the evening garden
+    for (let i = 0; i < 12; i++) {
+      const fx = 90 + ((i * 97) % 1020) + Math.sin(worldTime * 1.5 + i) * 18;
+      const fy = 260 + ((i * 53) % 450) + Math.cos(worldTime * 1.9 + i) * 14;
+      const alpha = 0.35 + 0.65 * Math.abs(Math.sin(worldTime * 3.1 + i));
+      ctx.fillStyle = `rgba(254, 240, 138, ${alpha})`;
+      ctx.beginPath(); ctx.arc(fx, fy, 4, 0, Math.PI * 2); ctx.fill();
+    }
+
+    // Lush Green Grass Lawn (芝生) along the ground!
+    ctx.fillStyle = '#4d9c3f';
+    ctx.fillRect(0, FLOOR_Y - 4, VW, TRAY_Y - FLOOR_Y + 10);
+    ctx.fillStyle = '#65b741';
+    for (let x = 6; x < VW; x += 16) {
+      const sway = Math.sin(worldTime * 2.2 + x * 0.05) * 3;
+      ctx.beginPath();
+      ctx.moveTo(x, FLOOR_Y + 2);
+      ctx.lineTo(x + 5 + sway, FLOOR_Y - 12 - (x % 3) * 3);
+      ctx.lineTo(x + 11, FLOOR_Y + 2);
+      ctx.closePath();
+      ctx.fill();
+    }
+  }
+
+  // Stage 3: Night Bedroom (大きな星空の窓＋夜の寝室背景)
+  function drawNightBedroomSceneBg() {
+    const st = STAGES[3];
+    const grad = ctx.createLinearGradient(0, TOP_H, 0, FLOOR_Y);
+    grad.addColorStop(0, '#1e1b4b');
+    grad.addColorStop(1, '#312e81');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, TOP_H, VW, FLOOR_Y - TOP_H);
+
+    // Subtle sleepy star & moon wallpaper motifs
+    ctx.fillStyle = 'rgba(199, 210, 254, 0.10)';
+    for (let y = TOP_H + 34; y < FLOOR_Y - 40; y += 72) {
+      for (let x = ROOM_L + 36; x < ROOM_R - 30; x += 82) {
+        drawStarShape(x + ((y % 144 === 0) ? 20 : 0), y, 8, 3.8);
+        ctx.fill();
+      }
+    }
+
+    ctx.fillStyle = '#1e1638';
+    ctx.fillRect(0, TOP_H, ROOM_L, FLOOR_Y - TOP_H);
+    ctx.fillRect(ROOM_R, TOP_H, VW - ROOM_R, FLOOR_Y - TOP_H);
+
+    // Soft plush bedroom carpet floor
+    ctx.fillStyle = '#5b4b8a';
+    ctx.fillRect(0, FLOOR_Y, VW, TRAY_Y - FLOOR_Y + 6);
+    ctx.fillStyle = '#6d5ba3';
+    for (let x = 0; x < VW; x += 64) {
+      ctx.fillRect(x, FLOOR_Y, 32, TRAY_Y - FLOOR_Y + 6);
+    }
+
+    // Large panoramic Starry Night Bedroom Window + draped curtains
+    drawIndoorWindow(st, '#090d1f', '#1e1b4b', 'night');
+    // Cozy bedroom curtains framing the starry window
+    ctx.fillStyle = '#7c3aed';
+    roundRect(st.windowX - 26, st.windowY - 12, 34, st.windowH + 26, 14); ctx.fill();
+    roundRect(st.windowX + st.windowW - 8, st.windowY - 12, 34, st.windowH + 26, 14); ctx.fill();
+
+    drawWallClock(835, 162, true);
+    drawSunbeam(st, true);
+  }
+
+  function drawIndoorWindow(st, skyTop, skyBot, mode) {
+    const { windowX: wx, windowY: wy, windowW: ww, windowH: wh } = st;
+    ctx.save();
+    roundRect(wx - 10, wy - 10, ww + 20, wh + 20, 14);
+    ctx.fillStyle = mode === 'night' ? '#4c1d95' : '#854d27';
+    ctx.fill();
+
+    roundRect(wx, wy, ww, wh, 8);
+    ctx.clip();
+
+    const skyG = ctx.createLinearGradient(wx, wy, wx, wy + wh);
+    skyG.addColorStop(0, skyTop);
+    skyG.addColorStop(1, skyBot);
+    ctx.fillStyle = skyG;
+    ctx.fillRect(wx, wy, ww, wh);
+
+    const orbYOffset = Math.sin(worldTime * 0.35) * 6;
+    if (mode === 'morning') {
+      ctx.fillStyle = '#fde047';
+      ctx.beginPath(); ctx.arc(wx + 62, wy + 54 + orbYOffset, 24, 0, Math.PI * 2); ctx.fill();
+    } else if (mode === 'noon') {
+      ctx.fillStyle = '#fef08a';
+      ctx.beginPath(); ctx.arc(wx + ww * 0.5, wy + 40 + orbYOffset, 28, 0, Math.PI * 2); ctx.fill();
+    } else if (mode === 'night') {
+      for (let i = 0; i < 24; i++) {
+        const sx = wx + ((i * 53 + 17) % (ww - 16)) + 8;
+        const sy = wy + ((i * 37 + 13) % (wh - 24)) + 10;
+        const tw = 0.35 + 0.65 * Math.abs(Math.sin(worldTime * 1.9 + i));
+        ctx.fillStyle = `rgba(254, 249, 195, ${tw})`;
+        drawStarShape(sx, sy, 3.5 + (i % 2) * 1.5, 1.6);
+        ctx.fill();
+      }
+      // Big glowing Crescent Moon
+      ctx.fillStyle = '#fef08a';
+      ctx.beginPath(); ctx.arc(wx + ww - 76, wy + 56 + orbYOffset, 28, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = skyTop;
+      ctx.beginPath(); ctx.arc(wx + ww - 64, wy + 49 + orbYOffset, 24, 0, Math.PI * 2); ctx.fill();
+
+      // Periodic shooting star
+      const shootPhase = (worldTime * 0.16) % 1;
+      if (shootPhase < 0.18) {
+        const p = shootPhase / 0.18;
+        const sx = wx + 35 + p * (ww - 80);
+        const sy = wy + 24 + p * 75;
+        ctx.strokeStyle = 'rgba(255,255,220,0.9)';
+        ctx.lineWidth = 2.5;
+        ctx.beginPath(); ctx.moveTo(sx, sy); ctx.lineTo(sx - 30, sy - 16); ctx.stroke();
+      }
+    }
+
+    for (let i = 0; i < 3; i++) {
+      const cx = wx + (((worldTime * (12 + i * 5) + i * 115) % (ww + 90)) - 45);
+      const cy = wy + 44 + i * 42;
+      ctx.fillStyle = mode === 'night' ? 'rgba(148, 163, 218, 0.22)' : 'rgba(255, 255, 255, 0.88)';
+      ctx.beginPath();
+      ctx.arc(cx, cy, 16, 0, Math.PI * 2);
+      ctx.arc(cx + 15, cy - 5, 20, 0, Math.PI * 2);
+      ctx.arc(cx + 32, cy, 15, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+
+    ctx.strokeStyle = mode === 'night' ? '#4c1d95' : '#854d27';
+    ctx.lineWidth = 5;
+    ctx.beginPath();
+    ctx.moveTo(wx + ww * 0.5, wy); ctx.lineTo(wx + ww * 0.5, wy + wh);
+    ctx.moveTo(wx, wy + wh * 0.52); ctx.lineTo(wx + ww, wy + wh * 0.52);
+    ctx.stroke();
+  }
+
+  function drawSunbeam(st, isNight) {
+    const beamShift = Math.sin(worldTime * 0.28) * 36;
+    const beamAlpha = 0.11 + 0.05 * Math.sin(worldTime * 0.45);
+    ctx.save();
+    ctx.beginPath();
+    ctx.moveTo(st.windowX + 20, st.windowY + st.windowH);
+    ctx.lineTo(st.windowX + st.windowW - 10, st.windowY + st.windowH);
+    ctx.lineTo(st.windowX + st.windowW + 175 + beamShift, FLOOR_Y);
+    ctx.lineTo(st.windowX - 60 + beamShift, FLOOR_Y);
+    ctx.closePath();
+    ctx.fillStyle = isNight
+      ? `rgba(195, 210, 255, ${beamAlpha})`
+      : `rgba(255, 244, 185, ${beamAlpha * 1.3})`;
+    ctx.fill();
+    ctx.restore();
+  }
+
+  function drawWallClock(cx, cy, dark) {
+    const swing = Math.sin(worldTime * 3.2) * 0.28;
+    ctx.save();
+    ctx.translate(cx, cy + 20);
+    ctx.rotate(swing);
+    ctx.strokeStyle = '#92400e';
+    ctx.lineWidth = 4;
+    ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(0, 34); ctx.stroke();
+    ctx.fillStyle = '#fbbf24';
+    ctx.beginPath(); ctx.arc(0, 36, 9, 0, Math.PI * 2); ctx.fill();
+    ctx.restore();
+
+    ctx.fillStyle = dark ? '#4338ca' : '#78350f';
+    ctx.beginPath(); ctx.arc(cx, cy, 30, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = dark ? '#e0e7ff' : '#fffbeb';
+    ctx.beginPath(); ctx.arc(cx, cy, 24, 0, Math.PI * 2); ctx.fill();
+
+    ctx.fillStyle = dark ? '#4338ca' : '#78350f';
+    ctx.beginPath();
+    ctx.moveTo(cx - 24, cy - 16); ctx.lineTo(cx - 14, cy - 36); ctx.lineTo(cx - 4, cy - 24);
+    ctx.moveTo(cx + 24, cy - 16); ctx.lineTo(cx + 14, cy - 36); ctx.lineTo(cx + 4, cy - 24);
+    ctx.fill();
+
+    const minAng = worldTime * 0.45 - Math.PI / 2;
+    const hrAng = stageIdx * 1.4 + worldTime * 0.05 - Math.PI / 2;
+    ctx.strokeStyle = '#1e293b';
+    ctx.lineCap = 'round';
+    ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.moveTo(cx, cy); ctx.lineTo(cx + Math.cos(hrAng) * 12, cy + Math.sin(hrAng) * 12); ctx.stroke();
+    ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(cx, cy); ctx.lineTo(cx + Math.cos(minAng) * 18, cy + Math.sin(minAng) * 18); ctx.stroke();
+  }
+
+  function drawCatLadderWallGuide() {
+    const cx = LADDER_ZONE.centerX;
+    ctx.save();
+    roundRect(cx - 48, 474, 96, 180, 16);
+    ctx.fillStyle = currentMaxStack >= 2
+      ? 'rgba(253, 224, 71, 0.30)'
+      : (stageIdx === 2 ? 'rgba(255, 255, 255, 0.22)' : 'rgba(255, 255, 255, 0.26)');
+    ctx.fill();
+
+    ctx.strokeStyle = stageIdx === 3 ? 'rgba(250, 204, 21, 0.45)' : 'rgba(180, 110, 50, 0.45)';
+    ctx.lineWidth = 5;
+    ctx.beginPath();
+    ctx.moveTo(cx - 34, 480); ctx.lineTo(cx - 34, 650);
+    ctx.moveTo(cx + 34, 480); ctx.lineTo(cx + 34, 650);
+    for (let r = 0; r < 3; r++) {
+      const ry = 626 - r * 56;
+      ctx.moveTo(cx - 34, ry);
+      ctx.lineTo(cx + 34, ry);
+    }
+    ctx.stroke();
+
+    for (let i = 0; i < 3; i++) {
+      const sy = 624 - i * 56;
+      const lit = currentMaxStack > i;
+      ctx.fillStyle = lit ? 'rgba(250, 204, 21, 0.6)' : 'rgba(160, 115, 75, 0.24)';
+      ctx.beginPath(); ctx.ellipse(cx, sy - 14, 20, 15, 0, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath();
+      ctx.moveTo(cx - 17, sy - 22); ctx.lineTo(cx - 14, sy - 35); ctx.lineTo(cx - 5, sy - 26);
+      ctx.moveTo(cx + 17, sy - 22); ctx.lineTo(cx + 14, sy - 35); ctx.lineTo(cx + 5, sy - 26);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  function drawUnlockedDecorations() {
+    const n = unlockedDecorCount;
+    if (n <= 0) return;
+    const isGarden = (stageIdx === 2);
+
+    if (n >= 1) {
+      const cols = ['#f43f5e', '#facc15', '#38bdf8', '#4ade80', '#a855f7'];
+      ctx.strokeStyle = '#78350f';
+      ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.moveTo(50, 84); ctx.quadraticCurveTo(230, 128, 410, 86); ctx.stroke();
+      for (let i = 0; i < 7; i++) {
+        const t = (i + 0.5) / 7;
+        const fx = 50 + t * 360, fy = 85 + Math.sin(t * Math.PI) * 22;
+        ctx.fillStyle = cols[i % cols.length];
+        ctx.beginPath(); ctx.moveTo(fx - 12, fy); ctx.lineTo(fx + 12, fy); ctx.lineTo(fx, fy + 22); ctx.closePath(); ctx.fill();
+      }
+    }
+    if (n >= 2) {
+      const cols = ['#38bdf8', '#fb923c', '#a855f7', '#4ade80', '#f43f5e'];
+      ctx.strokeStyle = '#78350f';
+      ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.moveTo(770, 86); ctx.quadraticCurveTo(960, 128, 1145, 84); ctx.stroke();
+      for (let i = 0; i < 7; i++) {
+        const t = (i + 0.5) / 7;
+        const fx = 770 + t * 375, fy = 85 + Math.sin(t * Math.PI) * 22;
+        ctx.fillStyle = cols[i % cols.length];
+        ctx.beginPath(); ctx.moveTo(fx - 12, fy); ctx.lineTo(fx + 12, fy); ctx.lineTo(fx, fy + 22); ctx.closePath(); ctx.fill();
+      }
+    }
+    if (n >= 3) {
+      const hx = 335, hy = 128;
+      ctx.strokeStyle = '#78350f'; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.moveTo(hx, TOP_H); ctx.lineTo(hx, hy); ctx.stroke();
+      ctx.fillStyle = '#d97706';
+      ctx.beginPath(); ctx.arc(hx, hy + 8, 18, 0, Math.PI); ctx.fill();
+      ctx.fillStyle = '#22c55e';
+      for (let i = -2; i <= 2; i++) {
+        ctx.beginPath(); ctx.arc(hx + i * 7, hy + 6 + Math.abs(i) * 5, 8, 0, Math.PI * 2); ctx.fill();
+      }
+    }
+    if (n >= 4) {
+      ctx.fillStyle = isGarden ? '#fde047' : '#f472b6';
+      ctx.beginPath(); ctx.ellipse(580, FLOOR_Y + 2, 125, 8, 0, 0, Math.PI * 2); ctx.fill();
+    }
+    if (n >= 5) {
+      const bx = 1098, by = 248 + Math.sin(worldTime * 1.6) * 6;
+      ['#f43f5e', '#38bdf8', '#facc15'].forEach((col, i) => {
+        const ox = (i - 1) * 18, oy = Math.abs(i - 1) * 10;
+        ctx.strokeStyle = 'rgba(120,120,140,0.6)'; ctx.lineWidth = 1.5;
+        ctx.beginPath(); ctx.moveTo(bx + ox, by + oy + 18); ctx.lineTo(bx, by + 60); ctx.stroke();
+        ctx.fillStyle = col;
+        ctx.beginPath(); ctx.ellipse(bx + ox, by + oy, 14, 18, 0, 0, Math.PI * 2); ctx.fill();
+      });
+    }
+    if (n >= 6) {
+      for (let i = 0; i < 18; i++) {
+        const lx = 70 + i * 62;
+        const ly = TOP_H + 14 + Math.sin(i * 0.9) * 8;
+        const glow = 0.5 + 0.5 * Math.sin(worldTime * 3.2 + i);
+        ctx.fillStyle = `rgba(254, 240, 138, ${0.45 + glow * 0.55})`;
+        ctx.beginPath(); ctx.arc(lx, ly, 5 + glow * 2, 0, Math.PI * 2); ctx.fill();
+      }
+    }
+    if (n >= 7) {
+      const mx = 890, my = 148;
+      ctx.save();
+      ctx.translate(mx, my);
+      ctx.rotate(Math.sin(worldTime * 1.4) * 0.12);
+      ctx.strokeStyle = '#64748b'; ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(0, -80); ctx.lineTo(0, 0);
+      ctx.moveTo(-36, 0); ctx.lineTo(36, 0);
+      ctx.moveTo(-32, 0); ctx.lineTo(-32, 24);
+      ctx.moveTo(32, 0); ctx.lineTo(32, 24);
+      ctx.stroke();
+      ctx.fillStyle = '#38bdf8'; ctx.beginPath(); ctx.ellipse(-32, 28, 11, 6, 0, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#fb923c'; ctx.beginPath(); ctx.ellipse(32, 28, 11, 6, 0, 0, Math.PI * 2); ctx.fill();
+      ctx.restore();
+    }
+    if (n >= 8) {
+      ctx.fillStyle = '#a78bfa';
+      ctx.beginPath(); ctx.ellipse(295, FLOOR_Y - 6, 28, 11, 0, 0, Math.PI * 2); ctx.fill();
+    }
+    if (n >= 9 && !isGarden) {
+      const st = STAGES[stageIdx];
+      const sx = st.windowX + st.windowW * 0.5;
+      const sy = st.windowY + 46 + Math.sin(worldTime * 1.8) * 3;
+      ctx.fillStyle = 'rgba(244, 114, 182, 0.8)';
+      ctx.beginPath(); ctx.arc(sx, sy, 16, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#fde047'; drawStarShape(sx, sy, 11, 5); ctx.fill();
+    }
+    if (n >= 10) {
+      ctx.fillStyle = '#fbbf24';
+      ctx.beginPath(); ctx.arc(1038, 725, 18, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#fef08a'; drawStarShape(1038, 725, 11, 5); ctx.fill();
+    }
+    if (n >= 11) {
+      const wx = 755, wy = 140;
+      ctx.fillStyle = 'rgba(56, 189, 248, 0.72)';
+      ctx.beginPath(); ctx.arc(wx, wy, 14, Math.PI, 0); ctx.fill();
+      const sw = Math.sin(worldTime * 2.3) * 8;
+      ctx.strokeStyle = '#ef4444'; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.moveTo(wx, wy); ctx.lineTo(wx + sw, wy + 34); ctx.stroke();
+      ctx.fillStyle = '#fca5a5'; ctx.fillRect(wx + sw - 5, wy + 24, 10, 18);
+    }
+    if (n >= 12) {
+      const rx = 388, ry = 165;
+      ctx.strokeStyle = '#22c55e'; ctx.lineWidth = 7;
+      ctx.beginPath(); ctx.arc(rx, ry, 20, 0, Math.PI * 2); ctx.stroke();
+    }
+    if (n >= 13) {
+      const bx = 945, by = 225;
+      ctx.fillStyle = '#fb923c'; ctx.fillRect(bx - 16, by - 14, 32, 28);
+      ctx.fillStyle = '#be123c';
+      ctx.beginPath(); ctx.moveTo(bx - 22, by - 14); ctx.lineTo(bx, by - 32); ctx.lineTo(bx + 22, by - 14); ctx.closePath(); ctx.fill();
+    }
+    if (n >= 15) {
+      const mx = 684, my = 312;
+      ctx.fillStyle = '#f472b6'; roundRect(mx - 16, my + 8, 32, 14, 4); ctx.fill();
+      ctx.fillStyle = '#fde047'; drawStarShape(mx, my - 4, 13, 6, worldTime * 1.8); ctx.fill();
+    }
+    if (n >= 16) {
+      const cx = 585, cy = 175;
+      ['rgba(244,63,94,0.28)', 'rgba(250,204,21,0.28)', 'rgba(74,222,128,0.28)', 'rgba(56,189,248,0.28)'].forEach((c, i) => {
+        ctx.strokeStyle = c; ctx.lineWidth = 8;
+        ctx.beginPath(); ctx.arc(cx, cy + 50, 170 + i * 8, Math.PI, 0); ctx.stroke();
+      });
+    }
+  }
+
+  // ---------------- Stage-Specific Shelf Visuals (Exact Same Collision Coordinates!) ----------------
+  function drawSingleStageShelf(s) {
+    ctx.save();
+
+    if (stageIdx === 0) {
+      // Stage 0: Morning Kitchen (食器棚・キッチンカウンター)
+      if (s.solid) {
+        // Cream kitchen cabinet / counter block with doors & handles
+        roundRect(s.x, s.y, s.w, s.h, 6);
+        ctx.fillStyle = '#fef3c7';
+        ctx.fill();
+        ctx.lineWidth = 3;
+        ctx.strokeStyle = '#b45309';
+        ctx.stroke();
+        // Top butcher-block counter slab
+        roundRect(s.x - 2, s.y, s.w + 4, Math.min(16, s.h), 5);
+        ctx.fillStyle = '#d97706';
+        ctx.fill();
+        if (s.h > 60 && s.w > 60) {
+          ctx.strokeStyle = '#d97706';
+          ctx.lineWidth = 2;
+          ctx.strokeRect(s.x + 12, s.y + 24, s.w * 0.42, s.h - 34);
+          ctx.strokeRect(s.x + s.w * 0.52, s.y + 24, s.w * 0.4, s.h - 34);
+        }
+      } else {
+        // Dish Cupboard Shelf (食器棚) with subtle dish-rack valence & stacked plate trim underneath!
+        roundRect(s.x, s.y + 6, s.w, 24, 4);
+        ctx.fillStyle = 'rgba(255, 251, 235, 0.85)';
+        ctx.fill();
+        ctx.strokeStyle = '#cbd5e1';
+        ctx.lineWidth = 1.8;
+        ctx.stroke();
+        // Mini decorative dish half-circles visible inside dish rack
+        ctx.fillStyle = '#93c5fd';
+        for (let px = s.x + 24; px < s.x + s.w - 24; px += 34) {
+          ctx.beginPath(); ctx.arc(px, s.y + 24, 8, Math.PI, 0); ctx.fill();
+        }
+        roundRect(s.x, s.y, s.w, s.h, 6);
+        ctx.fillStyle = s.isFishShelf ? '#eab308' : '#f8fafc';
+        ctx.fill();
+        ctx.lineWidth = 2.8;
+        ctx.strokeStyle = s.isFishShelf ? '#a16207' : '#64748b';
+        ctx.stroke();
+      }
+    } else if (stageIdx === 1) {
+      // Stage 1: Noon Living Room (ソファの背もたれ & 本棚)
+      if (s.isLower) {
+        // Plush Living-Room Sofa Backrest & Seat below! (ソファの背もたれ)
+        const sofaH = FLOOR_Y - s.y;
+        // Upholstered sofa body extending down to floor
+        roundRect(s.x - 6, s.y, s.w + 12, sofaH, 16);
+        ctx.fillStyle = '#e07a5f';
+        ctx.fill();
+        ctx.lineWidth = 3;
+        ctx.strokeStyle = '#9c422b';
+        ctx.stroke();
+        // Plump top backrest cushions along s.y!
+        const cushCount = 3;
+        const cw = s.w / cushCount;
+        for (let i = 0; i < cushCount; i++) {
+          roundRect(s.x + i * cw + 2, s.y - 2, cw - 4, 34, 12);
+          ctx.fillStyle = '#f28482';
+          ctx.fill();
+          ctx.stroke();
+        }
+        // Sofa armrests & lower seat cushion
+        roundRect(s.x - 10, s.y + 38, 22, sofaH - 42, 10);
+        ctx.fillStyle = '#d4654c'; ctx.fill(); ctx.stroke();
+        roundRect(s.x + s.w - 12, s.y + 38, 22, sofaH - 42, 10);
+        ctx.fill(); ctx.stroke();
+      } else if (s.solid) {
+        // Living-room wood bookcase cabinet / ottoman
+        roundRect(s.x, s.y, s.w, s.h, 8);
+        ctx.fillStyle = '#7f4f24';
+        ctx.fill();
+        ctx.lineWidth = 3;
+        ctx.strokeStyle = '#4a2c11';
+        ctx.stroke();
+      } else {
+        // Wooden Bookshelf (本棚) with side bookend panels & mini decorative book row underneath!
+        roundRect(s.x, s.y - 10, 10, s.h + 16, 3);
+        ctx.fillStyle = '#7f4f24'; ctx.fill();
+        roundRect(s.x + s.w - 10, s.y - 10, 10, s.h + 16, 3);
+        ctx.fill();
+        roundRect(s.x, s.y, s.w, s.h, 5);
+        ctx.fillStyle = s.isFishShelf ? '#eab308' : '#9c6644';
+        ctx.fill();
+        ctx.lineWidth = 2.8;
+        ctx.strokeStyle = '#582f0e';
+        ctx.stroke();
+      }
+    } else if (stageIdx === 2) {
+      // Stage 2: Evening Garden (木の枝・レンガ塀・ウッドデッキの段)
+      if (s.solid) {
+        // Outdoor Red-Brown Brick Wall! (レンガ塀)
+        roundRect(s.x, s.y, s.w, s.h, 5);
+        ctx.fillStyle = '#b4533c';
+        ctx.fill();
+        ctx.save();
+        ctx.clip();
+        ctx.strokeStyle = '#fed7aa';
+        ctx.lineWidth = 2;
+        for (let by = s.y; by < s.y + s.h; by += 16) {
+          ctx.beginPath(); ctx.moveTo(s.x, by); ctx.lineTo(s.x + s.w, by); ctx.stroke();
+          const offset = (Math.floor((by - s.y) / 16) % 2) * 16;
+          for (let bx = s.x + offset; bx < s.x + s.w; bx += 32) {
+            ctx.beginPath(); ctx.moveTo(bx, by); ctx.lineTo(bx, by + 16); ctx.stroke();
+          }
+        }
+        ctx.restore();
+        ctx.lineWidth = 2.8;
+        ctx.strokeStyle = '#7c2d12';
+        roundRect(s.x, s.y, s.w, s.h, 5);
+        ctx.stroke();
+      } else if (s.isLower || s.isStep) {
+        // Outdoor Wood-Deck Step! (ウッドデッキの段)
+        // Support deck posts extending down
+        ctx.fillStyle = '#6c3c1c';
+        ctx.fillRect(s.x + 14, s.y + s.h, 12, Math.min(130, FLOOR_Y - (s.y + s.h)));
+        ctx.fillRect(s.x + s.w - 26, s.y + s.h, 12, Math.min(130, FLOOR_Y - (s.y + s.h)));
+        roundRect(s.x, s.y, s.w, s.h + 4, 5);
+        ctx.fillStyle = '#a46334';
+        ctx.fill();
+        ctx.strokeStyle = '#5c3114';
+        ctx.lineWidth = 2.5;
+        ctx.stroke();
+        // Deck plank seams
+        for (let px = s.x + 24; px < s.x + s.w - 12; px += 24) {
+          ctx.beginPath(); ctx.moveTo(px, s.y + 2); ctx.lineTo(px, s.y + s.h + 2); ctx.stroke();
+        }
+      } else {
+        // Organic Gnarly Tree Branch with Green Leaf Clusters! (木の枝)
+        // Leaf tufts sprouting from branch ends
+        ctx.fillStyle = '#22c55e';
+        ctx.strokeStyle = '#14532d';
+        ctx.lineWidth = 2;
+        const leafSpots = [s.x + 8, s.x + s.w * 0.5, s.x + s.w - 8];
+        for (const lx of leafSpots) {
+          ctx.beginPath();
+          ctx.arc(lx - 7, s.y + 12, 11, 0, Math.PI * 2);
+          ctx.arc(lx + 7, s.y + 10, 12, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        // Bark branch body
+        roundRect(s.x - 4, s.y, s.w + 8, s.h + 2, 10);
+        ctx.fillStyle = s.isFishShelf ? '#eab308' : '#784421';
+        ctx.fill();
+        ctx.lineWidth = 2.8;
+        ctx.strokeStyle = '#43230d';
+        ctx.stroke();
+      }
+    } else {
+      // Stage 3: Night Bedroom (ベッドやクッションの棚)
+      if (s.isLower || s.isLadderPad) {
+        // Cozy Bedroom Bed! (ベッド: wooden headboard + puffy mattress + pillow + star quilt)
+        const bedH = Math.min(130, FLOOR_Y - s.y);
+        // Wooden headboard on left end
+        roundRect(s.x - 6, s.y - 26, 18, bedH + 26, 8);
+        ctx.fillStyle = '#6d4c3d'; ctx.fill();
+        ctx.strokeStyle = '#3e2723'; ctx.lineWidth = 2.5; ctx.stroke();
+        // Bed frame & quilted blanket body
+        roundRect(s.x, s.y, s.w, bedH, 12);
+        ctx.fillStyle = s.isLadderPad ? '#7c3aed' : '#ec4899';
+        ctx.fill(); ctx.stroke();
+        // Fluffy white mattress sheet top & pillow
+        roundRect(s.x + 2, s.y - 2, s.w - 4, 22, 10);
+        ctx.fillStyle = '#fdf4ff';
+        ctx.fill(); ctx.stroke();
+        roundRect(s.x + 12, s.y - 12, 42, 16, 8);
+        ctx.fillStyle = '#fef08a';
+        ctx.fill(); ctx.stroke();
+      } else if (s.solid) {
+        // Nightstand / padded bolster block
+        roundRect(s.x, s.y, s.w, s.h, 10);
+        ctx.fillStyle = '#5b21b6';
+        ctx.fill();
+        ctx.lineWidth = 2.5;
+        ctx.strokeStyle = '#3b0764';
+        ctx.stroke();
+      } else {
+        // Fluffy Tufted Cushion Shelf! (クッションの棚)
+        roundRect(s.x - 3, s.y - 2, s.w + 6, s.h + 8, 12);
+        ctx.fillStyle = s.isFishShelf ? '#facc15' : '#c4b5fd';
+        ctx.fill();
+        ctx.lineWidth = 2.6;
+        ctx.strokeStyle = s.isFishShelf ? '#a16207' : '#6d28d9';
+        ctx.stroke();
+        // Cute cushion button tufts & corner tassels
+        ctx.fillStyle = '#fef08a';
+        for (let tx = s.x + 28; tx < s.x + s.w - 20; tx += 44) {
+          ctx.beginPath(); ctx.arc(tx, s.y + s.h * 0.5 + 2, 3.5, 0, Math.PI * 2); ctx.fill();
+        }
+      }
+    }
+
+    // Glowing Cat Ladder Footing Mark (梯子の足場マーク) on top of the right unit in every stage!
+    if (s.isLadderPad) {
+      const pulse = 0.72 + 0.28 * Math.sin(worldTime * 4.2);
+      const mx = LADDER_ZONE.centerX;
+      const my = s.y;
+
+      roundRect(mx - 58, my - 8, 116, 14, 7);
+      ctx.fillStyle = `rgba(250, 204, 21, ${0.85 * pulse + 0.15})`;
+      ctx.fill();
+      ctx.lineWidth = 2.5;
+      ctx.strokeStyle = '#b45309';
+      ctx.stroke();
+
+      ctx.fillStyle = 'rgba(255, 251, 235, 0.94)';
+      roundRect(mx - 34, my + 18, 68, 52, 12);
+      ctx.fill();
+      ctx.strokeStyle = '#d97706';
+      ctx.lineWidth = 2.5;
+      ctx.stroke();
+
+      ctx.fillStyle = '#f59e0b';
+      ctx.beginPath(); ctx.ellipse(mx, my + 50, 12, 9, 0, 0, Math.PI * 2); ctx.fill();
+      for (let t = -1.5; t <= 1.5; t += 1) {
+        ctx.beginPath();
+        ctx.arc(mx + t * 8.5, my + 35 + Math.abs(t) * 2.5, 4, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    ctx.restore();
+  }
+
+  function drawShelvesAndMechanisms() {
+    const st = STAGES[stageIdx];
+
+    for (const s of st.shelves) {
+      drawSingleStageShelf(s);
+    }
+
+    // Persistent shelf-edge smudges where cups/plants were knocked off!
+    for (const sm of shelfSmudges) {
+      ctx.save();
+      ctx.fillStyle = sm.color;
+      ctx.globalAlpha = 0.85;
+      ctx.beginPath();
+      ctx.ellipse(sm.x, sm.y + 1, 14, 4.5, 0, 0, Math.PI * 2);
+      ctx.fill();
+      if (sm.spillType === 'liquid' || sm.spillType === 'jam') {
+        // Cute drip hanging down edge of shelf!
+        ctx.beginPath();
+        ctx.moveTo(sm.x - 4, sm.y + 2);
+        ctx.quadraticCurveTo(sm.x, sm.y + 15, sm.x + 4, sm.y + 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+
+    // Locked / Sliding Gate
+    if (gate) {
+      const slideH = gate.h * (1 - gate.openProgress);
+      if (slideH > 3) {
+        ctx.fillStyle = '#fbbf24';
+        roundRect(gate.x, gate.y, gate.w, slideH, 5);
+        ctx.fill();
+        ctx.strokeStyle = '#b45309';
+        ctx.lineWidth = 2.5;
+        ctx.stroke();
+        if (gate.locked) {
+          ctx.fillStyle = '#78350f';
+          ctx.beginPath(); ctx.arc(gate.x + gate.w * 0.5, gate.y + slideH * 0.5 - 3, 5, 0, Math.PI * 2); ctx.fill();
+          ctx.fillRect(gate.x + gate.w * 0.5 - 2.5, gate.y + slideH * 0.5, 5, 9);
+        }
+      }
+    }
+
+    // Distant Golden Key
+    if (keyObj && (!keyObj.collected || (gate && gate.locked))) {
+      let kx = keyObj.x;
+      let ky = keyObj.y + Math.sin(worldTime * 3.2) * 5;
+      if (keyObj.collected && gate) {
+        const t = Math.min(1, keyObj.flyT);
+        kx = keyObj.homeX + (gate.x + gate.w * 0.5 - keyObj.homeX) * t;
+        ky = keyObj.homeY + (gate.y + gate.h * 0.5 - keyObj.homeY) * t - Math.sin(t * Math.PI) * 70;
+      }
+      ctx.save();
+      ctx.translate(kx, ky);
+      ctx.rotate(Math.sin(worldTime * 2.5) * 0.18);
+      ctx.fillStyle = 'rgba(253, 224, 71, 0.38)';
+      ctx.beginPath(); ctx.arc(0, 0, 26, 0, Math.PI * 2); ctx.fill();
+
+      ctx.strokeStyle = '#ca8a04';
+      ctx.fillStyle = '#fde047';
+      ctx.lineWidth = 4.5;
+      ctx.beginPath(); ctx.arc(-10, 0, 10, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(0, 0); ctx.lineTo(19, 0);
+      ctx.moveTo(11, 0); ctx.lineTo(11, 9);
+      ctx.moveTo(17, 0); ctx.lineTo(17, 9);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // 6 Star Buttons
+    for (const b of buttons) {
+      const pressOffset = b.pressAnim * 8;
+      ctx.fillStyle = '#475569';
+      roundRect(b.x - b.w * 0.5 - 4, b.y - 7, b.w + 8, 8, 3);
+      ctx.fill();
+      ctx.fillStyle = b.pressed ? '#94a3b8' : b.color;
+      roundRect(b.x - b.w * 0.5, b.y - b.h + pressOffset, b.w, b.h - pressOffset, 7);
+      ctx.fill();
+      if (!b.pressed) {
+        ctx.fillStyle = '#fef9c3';
+        drawStarShape(b.x, b.y - b.h * 0.55 + pressOffset * 0.5, 7, 3.2);
+        ctx.fill();
+      }
+    }
+
+    // High Shelf Special Golden Fish
+    if (highFish && !highFish.caught) {
+      const fx = highFish.x;
+      const fy = highFish.y + Math.sin(worldTime * 3.1) * 4;
+      ctx.save();
+      ctx.translate(fx, fy);
+      const pulse = currentMaxStack >= 3 ? 42 + Math.sin(worldTime * 7) * 7 : 30;
+      ctx.fillStyle = currentMaxStack >= 3
+        ? 'rgba(253, 224, 71, 0.56)'
+        : 'rgba(253, 224, 71, 0.28)';
+      ctx.beginPath(); ctx.arc(0, 2, pulse, 0, Math.PI * 2); ctx.fill();
+
+      ctx.fillStyle = '#f8fafc';
+      ctx.strokeStyle = '#cbd5e1';
+      ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.ellipse(0, 22, 36, 7, 0, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+
+      ctx.fillStyle = '#facc15';
+      ctx.strokeStyle = '#b45309';
+      ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.ellipse(-4, 6, 26, 15, 0, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(19, 6); ctx.lineTo(35, -7); ctx.lineTo(35, 19);
+      ctx.closePath();
+      ctx.fill(); ctx.stroke();
+      ctx.fillStyle = '#1e293b';
+      ctx.beginPath(); ctx.arc(-15, 3, 3.2, 0, Math.PI * 2); ctx.fill();
+      ctx.restore();
+    }
+
+    if (highFish && highFish.feastTimer > 0) {
+      for (const c of cats) {
+        const fy = c.y - 24 + Math.sin(worldTime * 9 + c.idx) * 6;
+        ctx.fillStyle = '#facc15';
+        ctx.beginPath(); ctx.ellipse(c.x + c.w * 0.5, fy, 15, 8, 0, 0, Math.PI * 2); ctx.fill();
+      }
+    }
+  }
+
+  // ---------------- Detailed Large Props & Stage-Long Persistent Mess Traces ----------------
+  function drawDetailedProp(pt, w, h) {
+    ctx.save();
+    ctx.lineJoin = 'round';
+    ctx.lineCap = 'round';
+
+    switch (pt.id) {
+      case 'mug_milk':
+      case 'mug_juice':
+      case 'mug_cocoa': {
+        ctx.strokeStyle = pt.body;
+        ctx.lineWidth = 5.5;
+        ctx.beginPath(); ctx.arc(w * 0.32, 2, h * 0.23, -Math.PI * 0.45, Math.PI * 0.45); ctx.stroke();
+        ctx.strokeStyle = '#334155'; ctx.lineWidth = 2; ctx.stroke();
+
+        roundRect(-w * 0.38, -h * 0.42, w * 0.72, h * 0.86, 7);
+        ctx.fillStyle = pt.body; ctx.fill();
+        ctx.lineWidth = 2.4; ctx.strokeStyle = '#334155'; ctx.stroke();
+
+        ctx.fillStyle = pt.inner;
+        ctx.beginPath(); ctx.ellipse(-w * 0.02, -h * 0.35, w * 0.30, 5.5, 0, 0, Math.PI * 2); ctx.fill();
+        ctx.strokeStyle = 'rgba(255,255,255,0.65)'; ctx.lineWidth = 3;
+        ctx.beginPath(); ctx.moveTo(-w * 0.24, -h * 0.16); ctx.lineTo(-w * 0.24, h * 0.26); ctx.stroke();
+
+        if (pt.id === 'mug_juice') {
+          ctx.strokeStyle = '#ef4444'; ctx.lineWidth = 3.5;
+          ctx.beginPath(); ctx.moveTo(2, -h * 0.35); ctx.lineTo(10, -h * 0.62); ctx.stroke();
+        }
+        break;
+      }
+
+      case 'plant_leaf':
+      case 'plant_flower': {
+        ctx.strokeStyle = '#15803d'; ctx.lineWidth = 4;
+        ctx.beginPath(); ctx.moveTo(0, -2); ctx.lineTo(0, -h * 0.36); ctx.stroke();
+
+        ctx.fillStyle = '#22c55e'; ctx.strokeStyle = '#166534'; ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.ellipse(-11, -h * 0.22, 11, 5.5, -0.45, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+        ctx.beginPath(); ctx.ellipse(11, -h * 0.24, 11, 5.5, 0.45, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+
+        if (pt.id === 'plant_leaf') {
+          ctx.beginPath(); ctx.ellipse(0, -h * 0.38, 7, 11, 0, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+        } else {
+          ctx.fillStyle = pt.inner;
+          for (let a = 0; a < 5; a++) {
+            const ang = (a * Math.PI * 2) / 5;
+            ctx.beginPath(); ctx.arc(Math.cos(ang) * 7, -h * 0.38 + Math.sin(ang) * 7, 6, 0, Math.PI * 2); ctx.fill();
+          }
+          ctx.fillStyle = '#fde047';
+          ctx.beginPath(); ctx.arc(0, -h * 0.38, 4.5, 0, Math.PI * 2); ctx.fill();
+        }
+
+        ctx.fillStyle = '#451a03';
+        ctx.beginPath(); ctx.ellipse(0, -1, w * 0.34, 4.5, 0, 0, Math.PI * 2); ctx.fill();
+
+        ctx.fillStyle = pt.body; ctx.strokeStyle = '#451a03'; ctx.lineWidth = 2.2;
+        ctx.beginPath();
+        ctx.moveTo(-w * 0.36, 2); ctx.lineTo(w * 0.36, 2);
+        ctx.lineTo(w * 0.26, h * 0.46); ctx.lineTo(-w * 0.26, h * 0.46);
+        ctx.closePath();
+        ctx.fill(); ctx.stroke();
+
+        roundRect(-w * 0.42, -4, w * 0.84, 9, 3);
+        ctx.fillStyle = pt.body; ctx.fill(); ctx.stroke();
+        break;
+      }
+
+      case 'books_red':
+      case 'books_green': {
+        const cols = [pt.body, pt.inner, '#f59e0b'];
+        const widths = [12, 13, 12];
+        let curX = -19;
+        for (let i = 0; i < 3; i++) {
+          const bw = widths[i];
+          const bh = h * (0.86 + (i === 1 ? 0.08 : 0));
+          const by = h * 0.46 - bh;
+          roundRect(curX, by, bw, bh, 3);
+          ctx.fillStyle = cols[i]; ctx.fill();
+          ctx.lineWidth = 2; ctx.strokeStyle = '#1e293b'; ctx.stroke();
+
+          ctx.fillStyle = '#fef08a';
+          ctx.fillRect(curX + 2, by + 6, bw - 4, 4);
+          ctx.fillRect(curX + 2, by + bh - 10, bw - 4, 4);
+          ctx.fillStyle = '#ffffff';
+          ctx.beginPath(); ctx.arc(curX + bw * 0.5, by + bh * 0.5, 3, 0, Math.PI * 2); ctx.fill();
+          curX += bw + 1;
+        }
+        break;
+      }
+
+      case 'teapot': {
+        ctx.strokeStyle = pt.body; ctx.lineWidth = 6;
+        ctx.beginPath(); ctx.moveTo(-w * 0.25, 4); ctx.quadraticCurveTo(-w * 0.48, -4, -w * 0.46, -h * 0.25); ctx.stroke();
+        ctx.beginPath(); ctx.arc(w * 0.28, 2, 10, -Math.PI * 0.5, Math.PI * 0.5); ctx.stroke();
+
+        ctx.fillStyle = pt.body; ctx.strokeStyle = '#334155'; ctx.lineWidth = 2.3;
+        ctx.beginPath(); ctx.ellipse(0, 5, w * 0.34, h * 0.36, 0, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+
+        ctx.fillStyle = pt.inner;
+        ctx.beginPath(); ctx.ellipse(0, -h * 0.27, w * 0.2, 5, 0, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+        ctx.fillStyle = '#fbbf24';
+        ctx.beginPath(); ctx.arc(0, -h * 0.38, 4.5, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+        break;
+      }
+
+      case 'watering_can': {
+        ctx.strokeStyle = pt.body; ctx.lineWidth = 6;
+        ctx.beginPath(); ctx.moveTo(-w * 0.22, 6); ctx.lineTo(-w * 0.46, -h * 0.24); ctx.stroke();
+        ctx.fillStyle = '#fbbf24';
+        ctx.beginPath(); ctx.ellipse(-w * 0.47, -h * 0.27, 6, 4, -0.6, 0, Math.PI * 2); ctx.fill();
+
+        ctx.strokeStyle = '#047857'; ctx.lineWidth = 4;
+        ctx.beginPath(); ctx.arc(4, -h * 0.16, 13, Math.PI * 0.85, Math.PI * 0.15); ctx.stroke();
+
+        roundRect(-w * 0.24, -h * 0.2, w * 0.56, h * 0.64, 7);
+        ctx.fillStyle = pt.body; ctx.fill();
+        ctx.strokeStyle = '#064e3b'; ctx.lineWidth = 2.2; ctx.stroke();
+        break;
+      }
+
+      case 'yarn_basket': {
+        ctx.fillStyle = pt.inner; ctx.strokeStyle = '#831843'; ctx.lineWidth = 2.2;
+        ctx.beginPath(); ctx.arc(0, -5, 15, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+        ctx.strokeStyle = '#fbcfe8'; ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.arc(-3, -6, 10, 0.3, 2.5); ctx.arc(4, -3, 9, 2.9, 5.1); ctx.stroke();
+
+        ctx.fillStyle = pt.body; ctx.strokeStyle = '#78350f'; ctx.lineWidth = 2.2;
+        ctx.beginPath();
+        ctx.moveTo(-w * 0.44, 0); ctx.lineTo(w * 0.44, 0);
+        ctx.lineTo(w * 0.32, h * 0.45); ctx.lineTo(-w * 0.32, h * 0.45);
+        ctx.closePath();
+        ctx.fill(); ctx.stroke();
+        break;
+      }
+
+      case 'water_bowl': {
+        ctx.fillStyle = 'rgba(224, 242, 254, 0.88)'; ctx.strokeStyle = '#0284c7'; ctx.lineWidth = 2.4;
+        ctx.beginPath(); ctx.arc(0, 2, w * 0.42, -0.25, Math.PI + 0.25); ctx.closePath(); ctx.fill(); ctx.stroke();
+        ctx.fillStyle = pt.inner;
+        ctx.beginPath(); ctx.arc(0, 4, w * 0.35, 0, Math.PI); ctx.closePath(); ctx.fill();
+        break;
+      }
+
+      case 'jam_jar':
+      case 'cookie_jar':
+      case 'star_bottle': {
+        roundRect(-w * 0.36, -h * 0.28, w * 0.72, h * 0.72, 8);
+        ctx.fillStyle = pt.body; ctx.fill();
+        ctx.strokeStyle = '#334155'; ctx.lineWidth = 2.2; ctx.stroke();
+
+        ctx.fillStyle = pt.inner;
+        if (pt.id === 'star_bottle') {
+          drawStarShape(0, 6, 10, 4.5); ctx.fill();
+        } else {
+          roundRect(-w * 0.26, -h * 0.06, w * 0.52, h * 0.42, 5); ctx.fill();
+        }
+
+        roundRect(-w * 0.3, -h * 0.44, w * 0.6, 10, 4);
+        ctx.fillStyle = pt.id === 'jam_jar' ? '#ef4444' : '#92400e';
+        ctx.fill(); ctx.stroke();
+        break;
+      }
+
+      default: {
+        roundRect(-w * 0.38, -h * 0.42, w * 0.76, h * 0.86, 6);
+        ctx.fillStyle = pt.body; ctx.fill();
+        ctx.strokeStyle = '#334155'; ctx.lineWidth = 2.3; ctx.stroke();
+
+        ctx.fillStyle = pt.inner;
+        ctx.beginPath(); ctx.arc(0, 4, w * 0.22, 0, Math.PI * 2); ctx.fill();
+
+        if (pt.id === 'paint_bucket') {
+          ctx.strokeStyle = '#92400e'; ctx.lineWidth = 4;
+          ctx.beginPath(); ctx.moveTo(4, -h * 0.3); ctx.lineTo(12, -h * 0.58); ctx.stroke();
+        }
+        break;
+      }
+    }
+    ctx.restore();
+  }
+
+  function drawPersistentRoomTraces() {
+    for (const tr of roomTraces) {
+      const dir = tr.dir;
+      const sp = tr.spread;
+      const sy = tr.surfaceY;
+      const cx = tr.x + dir * (tr.h * 0.42);
+      const stype = tr.type.spillType;
+
+      ctx.save();
+      ctx.globalAlpha = 0.92;
+
+      // 1. Spilled Puddle / Jam Stain / Scattered Soil / Unrolled Yarn / Open Pages
+      if (stype === 'liquid' || stype === 'jam') {
+        ctx.fillStyle = tr.type.spill;
+        ctx.beginPath();
+        ctx.ellipse(cx + dir * 20 * sp, sy - 2, 32 * sp, 7.5 * sp, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.beginPath();
+        ctx.ellipse(cx + dir * 46 * sp, sy - 1, 11 * sp, 4.5 * sp, 0, 0, Math.PI * 2);
+        ctx.fill();
+        if (stype === 'jam') {
+          // Sticky strawberry jam chunks & gloss!
+          ctx.fillStyle = '#9f1239';
+          ctx.beginPath();
+          ctx.arc(cx + dir * 18 * sp, sy - 3, 4 * sp, 0, Math.PI * 2);
+          ctx.arc(cx + dir * 30 * sp, sy - 2, 3.2 * sp, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.fillStyle = 'rgba(255,255,255,0.55)';
+        ctx.beginPath();
+        ctx.ellipse(cx + dir * 14 * sp, sy - 4, 12 * sp, 2.2 * sp, 0, 0, Math.PI * 2);
+        ctx.fill();
+      } else if (stype === 'plant' || stype === 'flower') {
+        // Scattered dark soil mound + clumps + fallen leaves/petals!
+        ctx.fillStyle = '#451a03';
+        ctx.beginPath();
+        ctx.ellipse(cx + dir * 16 * sp, sy - 2, 25 * sp, 7 * sp, 0, 0, Math.PI * 2);
+        ctx.fill();
+        for (let k = 0; k < 4; k++) {
+          ctx.beginPath();
+          ctx.arc(cx + dir * (8 + k * 11) * sp, sy - 3 - (k % 2) * 3, 3.5 * sp, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.fillStyle = '#22c55e';
+        ctx.beginPath();
+        ctx.ellipse(cx + dir * 30 * sp, sy - 5, 10 * sp, 4.8 * sp, 0.3, 0, Math.PI * 2);
+        ctx.fill();
+        if (stype === 'flower') {
+          ctx.fillStyle = tr.type.inner;
+          ctx.beginPath(); ctx.arc(cx + dir * 40 * sp, sy - 4, 6 * sp, 0, Math.PI * 2); ctx.fill();
+        }
+      } else if (stype === 'books') {
+        ctx.fillStyle = '#fffbeb';
+        ctx.strokeStyle = '#64748b';
+        ctx.lineWidth = 1.8;
+        for (let i = 0; i < 2; i++) {
+          ctx.save();
+          ctx.translate(cx + dir * (14 + i * 17) * sp, sy - 4);
+          ctx.rotate(dir * (0.15 + i * 0.2));
+          roundRect(-11 * sp, -5 * sp, 22 * sp, 9 * sp, 2);
+          ctx.fill(); ctx.stroke();
+          ctx.restore();
+        }
+      } else if (stype === 'yarn') {
+        ctx.strokeStyle = tr.type.spill;
+        ctx.lineWidth = 3.5;
+        ctx.beginPath();
+        ctx.moveTo(cx - dir * 4, sy - 6);
+        ctx.quadraticCurveTo(cx + dir * 18 * sp, sy - 16 * sp, cx + dir * 38 * sp, sy - 6);
+        ctx.stroke();
+        ctx.fillStyle = tr.type.spill;
+        ctx.beginPath(); ctx.arc(cx + dir * 40 * sp, sy - 8, 10 * sp, 0, Math.PI * 2); ctx.fill();
+      } else {
+        for (let i = 0; i < 4; i++) {
+          const ox = cx + dir * (10 + i * 11) * sp;
+          const oy = sy - 4 - (i % 2) * 3;
+          ctx.fillStyle = tr.type.spill;
+          if (stype === 'stars') {
+            drawStarShape(ox, oy, 7 * sp, 3.2 * sp); ctx.fill();
+          } else {
+            ctx.beginPath(); ctx.arc(ox, oy, 5.5 * sp, 0, Math.PI * 2); ctx.fill();
+          }
+        }
+      }
+
+      // 2. Tipped / Rolled Pot, Mug, Jar, or Book lying on its side right beside the mess!
+      ctx.save();
+      ctx.translate(tr.x, sy - tr.w * 0.36);
+      ctx.rotate(tr.angle);
+      ctx.scale(0.84, 0.84);
+      drawDetailedProp(tr.type, tr.w, tr.h);
+      ctx.restore();
+
+      ctx.restore();
+    }
+  }
+
+  function drawProps() {
+    for (const p of props) {
+      if (p.respawnTimer > 0 || p.bakedToTrace) continue;
+      ctx.save();
+      ctx.translate(p.x + p.w * 0.5, p.y + p.h * 0.5);
+      ctx.rotate(p.angle);
+      ctx.scale(p.popScale, p.popScale);
+      drawDetailedProp(p.type, p.w, p.h);
+      ctx.restore();
+    }
+  }
+
+  // ---------------- Sync Rings, Drag-Angle Deformation, Wall Squish + Sweat & Cats ----------------
+  function drawSyncRings() {
+    for (const r of syncRings) {
+      const t = Math.min(1, r.t);
+      ctx.save();
+      if (r.kind === 'expand') {
+        const rad = 22 + t * 88;
+        ctx.globalAlpha = (1 - t) * 0.65;
+        ctx.strokeStyle = '#fef08a';
+        ctx.lineWidth = 3 - t * 2;
+        ctx.beginPath();
+        ctx.arc(r.x, r.y, rad, 0, Math.PI * 2);
+        ctx.stroke();
+      } else if (r.kind === 'link' && r.targetCat) {
+        const tx = r.targetCat.x + r.targetCat.w * 0.5;
+        const ty = r.targetCat.y + r.targetCat.h * 0.45;
+        const ease = 1 - Math.pow(1 - t, 2);
+        const rx = r.x1 + (tx - r.x1) * ease;
+        const ry = r.y1 + (ty - r.y1) * ease - Math.sin(t * Math.PI) * 26;
+
+        // Thin glowing guide beam + flying ring halo!
+        ctx.globalAlpha = (1 - t * 0.7) * 0.45;
+        ctx.strokeStyle = '#fde047';
+        ctx.lineWidth = 1.8;
+        ctx.beginPath();
+        ctx.moveTo(r.x1, r.y1);
+        ctx.quadraticCurveTo((r.x1 + tx) * 0.5, (r.y1 + ty) * 0.5 - 26, tx, ty);
+        ctx.stroke();
+
+        ctx.globalAlpha = 0.85 * (1 - t * 0.4);
+        ctx.strokeStyle = '#fef9c3';
+        ctx.lineWidth = 2.6;
+        ctx.beginPath();
+        ctx.arc(rx, ry, 13 + t * 14, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+  }
+
+  function drawAfterimages() {
+    for (const g of afterimages) {
+      const a = (g.life / g.maxLife) * 0.38;
+      ctx.save();
+      ctx.globalAlpha = a;
+      ctx.translate(g.x, g.y);
+      ctx.transform(1, 0, g.leanX * 0.34, 1, 0, 0);
+      ctx.scale(g.facing, 1 - g.leanY * 0.16);
+      ctx.fillStyle = g.color;
+      roundRect(-27, -47, 54, 42, 19);
+      ctx.fill();
+      ctx.beginPath();
+      ctx.moveTo(-22, -40); ctx.lineTo(-26, -61); ctx.lineTo(-8, -45);
+      ctx.moveTo(22, -40); ctx.lineTo(26, -61); ctx.lineTo(8, -45);
+      ctx.fill();
+      ctx.restore();
+    }
+  }
+
+  function drawRibbonBow(x, y) {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.rotate(-0.12);
+    ctx.fillStyle = '#ff2e63';
+    ctx.strokeStyle = '#880e4f';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.quadraticCurveTo(-17, -12, -16, 4);
+    ctx.quadraticCurveTo(-14, 13, 0, 2);
+    ctx.fill(); ctx.stroke();
+
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.quadraticCurveTo(17, -12, 16, 4);
+    ctx.quadraticCurveTo(14, 13, 0, 2);
+    ctx.fill(); ctx.stroke();
+
+    ctx.beginPath();
+    ctx.moveTo(-2, 3); ctx.lineTo(-9, 13); ctx.lineTo(-3, 12); ctx.closePath();
+    ctx.moveTo(2, 3); ctx.lineTo(9, 13); ctx.lineTo(3, 12); ctx.closePath();
+    ctx.fill();
+
+    ctx.fillStyle = '#ffd166';
+    ctx.beginPath(); ctx.arc(0, 1, 5, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+    ctx.restore();
+  }
+
+  function drawSweatDrop(x, y, scale = 1) {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.scale(scale, scale);
+    ctx.fillStyle = '#38bdf8';
+    ctx.strokeStyle = '#0369a1';
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    ctx.moveTo(0, -10);
+    ctx.quadraticCurveTo(8, 0, 6, 6);
+    ctx.arc(0, 6, 6, 0, Math.PI);
+    ctx.quadraticCurveTo(-8, 0, 0, -10);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = '#e0f2fe';
+    ctx.beginPath(); ctx.arc(-2, 5, 2, 0, Math.PI * 2); ctx.fill();
+    ctx.restore();
+  }
+
+  function drawCats() {
+    drawAfterimages();
+    drawSyncRings();
+
+    for (const arc of syncArcs) {
+      ctx.save();
+      ctx.globalAlpha = Math.min(1, arc.life * 2);
+      ctx.strokeStyle = '#fde047';
+      ctx.lineWidth = 4;
+      ctx.setLineDash([8, 6]);
+      ctx.beginPath();
+      ctx.moveTo(arc.x1, arc.y1);
+      ctx.quadraticCurveTo((arc.x1 + arc.x2) * 0.5, Math.min(arc.y1, arc.y2) - 65, arc.x2, arc.y2);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    if (currentMaxStack >= 2) {
+      for (const c of cats) {
+        if (computeStackDepth(c) >= 2 || cats.some(o => o.ridingOn === c)) {
+          ctx.fillStyle = currentMaxStack >= 3
+            ? 'rgba(253, 224, 71, 0.30)'
+            : 'rgba(253, 224, 71, 0.16)';
+          ctx.beginPath(); ctx.arc(c.x + c.w * 0.5, c.y + c.h * 0.5, 44, 0, Math.PI * 2); ctx.fill();
+        }
+      }
+    }
+
+    const activeLead = leadCat || cats[0];
+
+    for (const c of cats) {
+      const cx = c.x + c.w * 0.5;
+      const cy = c.y + c.h;
+      const isMain = (c === activeLead);
+
+      const isWallSquished = c.wallSquishTimer > 0;
+      const isTumbling = c.tumbleTimer > 0;
+      const isRolling = c.rollTimer > 0;
+      const isJumping = !isTumbling && !isRolling && (syncJumpTimer > 0 || (!c.grounded && c.vy < -30));
+      const isStretching = !isTumbling && !isRolling && !isJumping && syncStretchTimer > 0;
+
+      const breathe = 1 + Math.sin(worldTime * 2.6 + c.phase) * 0.032;
+      let sx = 1 / breathe;
+      let sy = breathe;
+      let shearX = 0;
+      let wallFlushOffset = 0;
+
+      if (isWallSquished) {
+        // Blocked against wall/divider: Flatten horizontally against the wall + tall squish!
+        sx = 0.64;
+        sy = 1.24;
+        wallFlushOffset = c.wallSquishDir * 11;
+      } else {
+        // Synchronized Drag-Direction Lean & Stretch across ALL cats simultaneously!
+        const stretchMag = Math.hypot(dragDeformX, dragDeformY);
+        shearX = dragDeformX * 0.44;
+        sy *= (1 - dragDeformY * 0.24 + Math.abs(dragDeformX) * 0.07);
+        sx *= (1 + Math.abs(dragDeformX) * 0.14 - Math.max(0, -dragDeformY) * 0.14);
+        if (stretchMag > 0.05 && Math.abs(dragDeformX) > 0.08) {
+          c.facing = dragDeformX >= 0 ? 1 : -1;
+        }
+      }
+
+      if (c.sneezeWindup > 0) {
+        sx *= 0.85;
+        sy *= 1.18;
+        shearX = -c.facing * 0.25;
+      } else if (c.sneezeBurst > 0) {
+        sx *= 1.22;
+        sy *= 0.86;
+        shearX = c.facing * 0.35;
+      } else if (isTumbling) {
+        sx = 1.16;
+        sy = 0.88;
+      } else if (isJumping) {
+        sx *= 0.92;
+        sy *= 1.16;
+      } else if (isStretching) {
+        sx *= 0.85;
+        sy *= 1.24;
+      } else if (c.happyTimer > 0) {
+        sy *= 1.08 + Math.sin(worldTime * 18) * 0.06;
+      }
+
+      ctx.save();
+      ctx.translate(cx + wallFlushOffset, cy);
+
+      // Arrival flash ring when receiving sync pulse from lead cat!
+      if (c.ringFlash > 0 && !isMain) {
+        ctx.save();
+        ctx.globalAlpha = c.ringFlash * 2.4;
+        ctx.strokeStyle = '#fef08a';
+        ctx.lineWidth = 2.8;
+        ctx.beginPath();
+        ctx.arc(0, -c.h * 0.5, 42, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      // Main Cat Glowing Ring
+      if (isMain) {
+        const ringPulse = 1 + Math.sin(worldTime * 5) * 0.08;
+        ctx.save();
+        ctx.scale(ringPulse, ringPulse);
+        ctx.fillStyle = isDragging ? 'rgba(253, 224, 71, 0.26)' : 'rgba(253, 224, 71, 0.16)';
+        ctx.beginPath(); ctx.arc(0, -c.h * 0.5, 48, 0, Math.PI * 2); ctx.fill();
+        ctx.strokeStyle = isDragging ? '#fde047' : 'rgba(255, 240, 130, 0.9)';
+        ctx.lineWidth = isDragging ? 4.5 : 3.2;
+        ctx.beginPath(); ctx.arc(0, -c.h * 0.5, 45, 0, Math.PI * 2); ctx.stroke();
+        ctx.restore();
+      }
+
+      // Ground contact shadow
+      ctx.fillStyle = 'rgba(0,0,0,0.16)';
+      ctx.beginPath(); ctx.ellipse(0, 0, 26 * sx, 6, 0, 0, Math.PI * 2); ctx.fill();
+
+      // Tumble or Idle Barrel-Roll rotation
+      if (isRolling) {
+        const prog = 1 - (c.rollTimer / 0.54);
+        ctx.translate(0, -c.h * 0.45);
+        ctx.rotate(c.rollDir * prog * Math.PI * 2);
+        ctx.translate(0, c.h * 0.45);
+      } else if (isTumbling) {
+        ctx.translate(0, -c.h * 0.45);
+        ctx.rotate(c.facing * 1.65 + Math.sin(worldTime * 22) * 0.14);
+        ctx.translate(0, c.h * 0.45);
+      } else if (shearX !== 0) {
+        // Simultaneous whole-body directional lean!
+        ctx.transform(1, 0, shearX, 1, 0, 0);
+      }
+
+      ctx.scale(sx * c.facing, sy);
+
+      // Tail: streams & tilts dynamically opposite to drag direction in unison!
+      const dragTailAngle = !isWallSquished
+        ? (-Math.abs(dragDeformX) * 0.85 + dragDeformY * 0.55)
+        : 0.35;
+      const tailWag = dragTailAngle + Math.sin(worldTime * (idleTime > 20 ? 1.8 : 4.5) + c.phase) * 0.32;
+      ctx.save();
+      ctx.translate(-22, -18);
+      ctx.rotate(tailWag);
+      ctx.strokeStyle = c.style.body;
+      ctx.lineCap = 'round';
+      ctx.lineWidth = 10;
+      ctx.beginPath();
+      ctx.moveTo(0, 0);
+      ctx.quadraticCurveTo(-22, -14, -17, -35);
+      ctx.stroke();
+      ctx.restore();
+
+      // Cat Body (flat front edge when squished against a wall!)
+      ctx.fillStyle = c.style.body;
+      ctx.strokeStyle = 'rgba(30, 25, 40, 0.38)';
+      ctx.lineWidth = 2.2;
+      if (isWallSquished) {
+        // Flat squished front face pressed right against wall!
+        ctx.beginPath();
+        ctx.moveTo(-25, -47);
+        ctx.lineTo(22, -47);
+        ctx.lineTo(22, -5);
+        ctx.lineTo(-25, -5);
+        ctx.quadraticCurveTo(-30, -26, -25, -47);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+      } else {
+        roundRect(-27, -47, 54, 42, 19);
+        ctx.fill();
+        ctx.stroke();
+      }
+
+      // Belly patch
+      ctx.fillStyle = c.style.belly;
+      ctx.beginPath(); ctx.ellipse(3, -21, 16, 13, 0, 0, Math.PI * 2); ctx.fill();
+
+      // Forehead stripes
+      ctx.fillStyle = c.style.stripe;
+      roundRect(-5, -46, 4, 8, 2); ctx.fill();
+      roundRect(2, -46, 4, 8, 2); ctx.fill();
+
+      // Ears (perk stiffly upright on Shock reaction!)
+      const shockPerk = (globalReactionTimer > 0 && globalReactionMode === 'shock') ? -5 : 0;
+      const twitch = Math.sin(worldTime * 7 + c.idx * 3) > 0.96 ? 4 : 0;
+      ctx.fillStyle = c.style.body;
+      ctx.beginPath();
+      ctx.moveTo(-23, -39); ctx.lineTo(-26, -62 + twitch + shockPerk); ctx.lineTo(-8, -45);
+      ctx.closePath(); ctx.fill(); ctx.stroke();
+
+      ctx.beginPath();
+      ctx.moveTo(23, -39); ctx.lineTo(26, -62 + shockPerk); ctx.lineTo(8, -45);
+      ctx.closePath(); ctx.fill(); ctx.stroke();
+
+      ctx.fillStyle = c.style.ear;
+      ctx.beginPath();
+      ctx.moveTo(-20, -41); ctx.lineTo(-21, -55 + twitch + shockPerk); ctx.lineTo(-10, -45);
+      ctx.closePath(); ctx.fill();
+      ctx.beginPath();
+      ctx.moveTo(20, -41); ctx.lineTo(21, -55 + shockPerk); ctx.lineTo(10, -45);
+      ctx.closePath(); ctx.fill();
+
+      // Paws
+      ctx.fillStyle = c.style.belly;
+      ctx.strokeStyle = 'rgba(30, 25, 40, 0.3)';
+      ctx.lineWidth = 1.8;
+      if (isWallSquished) {
+        // Front paws pressed flat vertically against wall!
+        ctx.beginPath();
+        ctx.ellipse(21, -32, 4.5, 7, 0, 0, Math.PI * 2);
+        ctx.ellipse(21, -16, 4.5, 7, 0, 0, Math.PI * 2);
+        ctx.fill(); ctx.stroke();
+      } else if (isStretching) {
+        ctx.beginPath();
+        ctx.ellipse(16, -48, 6, 9, 0.3, 0, Math.PI * 2);
+        ctx.ellipse(26, -44, 6, 9, 0.4, 0, Math.PI * 2);
+        ctx.fill(); ctx.stroke();
+        ctx.beginPath(); ctx.arc(-13, -4, 6.5, 0, Math.PI * 2); ctx.fill();
+      } else if (isJumping) {
+        ctx.beginPath();
+        ctx.ellipse(-24, -8, 8, 5.5, -0.4, 0, Math.PI * 2);
+        ctx.ellipse(24, -14, 8, 5.5, -0.3, 0, Math.PI * 2);
+        ctx.fill(); ctx.stroke();
+      } else if (isTumbling) {
+        const flail = Math.sin(worldTime * 28) * 5;
+        ctx.beginPath();
+        ctx.arc(-14, -4 + flail, 7, 0, Math.PI * 2);
+        ctx.arc(15, -4 - flail, 7, 0, Math.PI * 2);
+        ctx.fill(); ctx.stroke();
+      } else {
+        const step = isDragging ? Math.sin(c.walkCycle) * 5 : 0;
+        ctx.beginPath();
+        ctx.arc(-13 + step, -4, 6.8, 0, Math.PI * 2);
+        ctx.arc(13 - step, -4, 6.8, 0, Math.PI * 2);
+        ctx.fill(); ctx.stroke();
+      }
+
+      // Face shifts toward drag direction simultaneously on all cats!
+      const lookX = isWallSquished ? 6 : (dragDeformX * c.facing * 5.5);
+      const lookY = isWallSquished ? 0 : (dragDeformY * 4.5);
+
+      ctx.save();
+      ctx.translate(lookX, lookY);
+
+      if (isWallSquished) {
+        // Flattened squished >_< face pressed against wall!
+        ctx.strokeStyle = '#1e293b';
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.moveTo(-6, -35); ctx.lineTo(1, -31); ctx.lineTo(-6, -27);
+        ctx.moveTo(15, -35); ctx.lineTo(9, -31); ctx.lineTo(15, -27);
+        ctx.stroke();
+        // Squished wavy cheek line
+        ctx.strokeStyle = '#f43f5e';
+        ctx.lineWidth = 2.2;
+        ctx.beginPath(); ctx.arc(13, -24, 4, 0, Math.PI * 2); ctx.stroke();
+      } else if (c.sneezeWindup > 0 || c.sneezeBurst > 0) {
+        // Sneeze tight-shut X eyes & wide open sneeze mouth!
+        ctx.strokeStyle = '#1e293b';
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.moveTo(-14, -35); ctx.lineTo(-5, -30); ctx.lineTo(-14, -27);
+        ctx.moveTo(16, -35); ctx.lineTo(7, -30); ctx.lineTo(16, -27);
+        ctx.stroke();
+        ctx.fillStyle = '#ef4444';
+        ctx.beginPath();
+        ctx.arc(2, -21, c.sneezeBurst > 0 ? 6 : 3, 0, Math.PI * 2);
+        ctx.fill();
+      } else if (isTumbling) {
+        ctx.strokeStyle = '#1e293b';
+        ctx.lineWidth = 3.2;
+        ctx.beginPath();
+        ctx.moveTo(-14, -35); ctx.lineTo(-6, -31); ctx.lineTo(-14, -27);
+        ctx.moveTo(16, -35); ctx.lineTo(8, -31); ctx.lineTo(16, -27);
+        ctx.stroke();
+      } else if (globalReactionTimer > 0 && globalReactionMode === 'shock') {
+        // Shared Reaction #1: Giant Popping SHOCKED EYES (びっくり目)!
+        ctx.fillStyle = '#ffffff';
+        ctx.strokeStyle = '#1e293b';
+        ctx.lineWidth = 2.2;
+        ctx.beginPath(); ctx.arc(-9, -33, 9.5, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+        ctx.beginPath(); ctx.arc(12, -33, 9.5, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+        // Tiny pinpoint pupils + shocked O mouth!
+        ctx.fillStyle = '#0f172a';
+        ctx.beginPath();
+        ctx.arc(-8, -33, 2.3, 0, Math.PI * 2);
+        ctx.arc(13, -33, 2.3, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#f43f5e';
+        ctx.beginPath(); ctx.ellipse(2, -20, 4.5, 6, 0, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+      } else if (globalReactionTimer > 0 && globalReactionMode === 'innocent') {
+        // Shared Reaction #2: Play-Innocent Whistling Derp Face (とぼけ顔)!
+        ctx.fillStyle = '#ffffff';
+        ctx.strokeStyle = '#1e293b';
+        ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.arc(-9, -33, 6.8, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+        ctx.beginPath(); ctx.arc(12, -33, 6.8, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+        // Pupils rolled all the way up-away, whistling puckered '3' mouth & rosy cheeks!
+        ctx.fillStyle = '#1e293b';
+        ctx.beginPath();
+        ctx.arc(-11, -36, 2.8, 0, Math.PI * 2);
+        ctx.arc(10, -36, 2.8, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = 'rgba(244, 114, 182, 0.5)';
+        ctx.beginPath();
+        ctx.arc(-15, -25, 4.5, 0, Math.PI * 2);
+        ctx.arc(17, -25, 4.5, 0, Math.PI * 2);
+        ctx.fill();
+        // Whistling puckered dot/3 mouth
+        ctx.strokeStyle = '#1e293b';
+        ctx.lineWidth = 2.4;
+        ctx.beginPath();
+        ctx.arc(3, -23, 2.6, -Math.PI * 0.6, Math.PI * 0.6);
+        ctx.arc(3, -18, 2.6, -Math.PI * 0.6, Math.PI * 0.6);
+        ctx.stroke();
+      } else if (c.happyTimer > 0 || isStretching) {
+        ctx.strokeStyle = '#1e293b';
+        ctx.lineWidth = 3.2;
+        ctx.beginPath(); ctx.arc(-9, -31, 5.5, Math.PI, 0); ctx.stroke();
+        ctx.beginPath(); ctx.arc(12, -31, 5.5, Math.PI, 0); ctx.stroke();
+      } else if (isJumping) {
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath(); ctx.arc(-9, -32, 7.2, 0, Math.PI * 2); ctx.arc(12, -32, 7.2, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = '#111827';
+        ctx.beginPath(); ctx.arc(-8, -32, 3.8, 0, Math.PI * 2); ctx.arc(13, -32, 3.8, 0, Math.PI * 2); ctx.fill();
+      } else if (c.blinkDur > 0) {
+        ctx.strokeStyle = '#1e293b';
+        ctx.lineWidth = 2.8;
+        ctx.beginPath();
+        ctx.moveTo(-14, -31); ctx.lineTo(-4, -31);
+        ctx.moveTo(7, -31); ctx.lineTo(17, -31);
+        ctx.stroke();
+      } else {
+        ctx.fillStyle = c.style.eye;
+        ctx.beginPath();
+        ctx.arc(-9, -32, 5.6, 0, Math.PI * 2);
+        ctx.arc(12, -32, 5.6, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath();
+        ctx.arc(-7.5, -34, 2.1, 0, Math.PI * 2);
+        ctx.arc(13.5, -34, 2.1, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // Standard nose & ω mouth (skipped during special shock/innocent mouths)
+      if (!(globalReactionTimer > 0) && !isWallSquished && c.sneezeBurst <= 0) {
+        ctx.fillStyle = '#f472b6';
+        ctx.beginPath(); ctx.arc(1.5, -26, 3, 0, Math.PI * 2); ctx.fill();
+        ctx.strokeStyle = '#475569';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(-2.5, -23, 4, 0, Math.PI * 0.85);
+        ctx.arc(5.5, -23, 4, Math.PI * 0.15, Math.PI);
+        ctx.stroke();
+      }
+      ctx.restore(); // end face look offset
+
+      // Main Cat Big Red Ribbon Bow
+      if (isMain) {
+        drawRibbonBow(-4, -52);
+      }
+
+      ctx.restore();
+
+      // Overhead Sweat Drop Mark (汗マーク) ONLY on Wall-Squished Blocked Clones!
+      if (isWallSquished) {
+        const dropBob = ((worldTime * 4) % 1) * 8;
+        drawSweatDrop(cx - c.wallSquishDir * 22, cy - 52 + dropBob, 1.05);
+      }
+
+      // Overhead reaction symbols during Simultaneous Knock Reaction!
+      if (globalReactionTimer > 0 && !isWallSquished) {
+        if (globalReactionMode === 'shock') {
+          // Radial "!" shock lines above every cat's head!
+          ctx.strokeStyle = '#fde047';
+          ctx.lineWidth = 3.2;
+          ctx.lineCap = 'round';
+          for (let k = -1; k <= 1; k++) {
+            ctx.beginPath();
+            ctx.moveTo(cx + k * 14, cy - 66);
+            ctx.lineTo(cx + k * 18, cy - 77);
+            ctx.stroke();
+          }
+        } else {
+          // Innocent floating musical whistle note "♪" above every cat!
+          const ny = cy - 68 - (0.95 - globalReactionTimer) * 14;
+          ctx.fillStyle = '#38bdf8';
+          ctx.beginPath(); ctx.arc(cx + 18, ny, 4.5, 0, Math.PI * 2); ctx.fill();
+          ctx.strokeStyle = '#38bdf8';
+          ctx.lineWidth = 2.5;
+          ctx.beginPath();
+          ctx.moveTo(cx + 22, ny);
+          ctx.lineTo(cx + 22, ny - 13);
+          ctx.lineTo(cx + 30, ny - 10);
+          ctx.stroke();
+        }
+      }
+
+      // Spinning dizzy stars during Tumble
+      if (isTumbling) {
+        for (let s = 0; s < 3; s++) {
+          const ang = worldTime * 7 + (s * Math.PI * 2) / 3;
+          ctx.fillStyle = '#fde047';
+          drawStarShape(cx + Math.cos(ang) * 26, cy - 52 + Math.sin(ang) * 7, 7, 3.3);
+          ctx.fill();
+        }
+      }
+    }
+  }
+
+  // ---------------- Top HUD & Pure Icon-Only Bright Bottom Strip ----------------
+  function drawTopHUD() {
+    ctx.fillStyle = '#27223d';
+    ctx.fillRect(0, 0, VW, TOP_H);
+    ctx.fillStyle = 'rgba(255,255,255,0.12)';
+    ctx.fillRect(0, TOP_H - 2, VW, 2);
+
+    const icons = [
+      { bg: '#bae6fd', orb: '#facc15' },
+      { bg: '#7dd3fc', orb: '#fef08a' },
+      { bg: '#fdba74', orb: '#f43f5e' },
+      { bg: '#312e81', orb: '#fde047' }
+    ];
+    for (let i = 0; i < STAGES.length; i++) {
+      const mx = 54 + i * 56;
+      const my = 34;
+      const unlocked = i <= maxUnlockedStage;
+      const active = i === stageIdx;
+
+      ctx.save();
+      ctx.globalAlpha = unlocked ? 1 : 0.34;
+      ctx.beginPath();
+      ctx.arc(mx, my, active ? 23 : 18, 0, Math.PI * 2);
+      ctx.fillStyle = icons[i].bg;
+      ctx.fill();
+      ctx.lineWidth = active ? 3.5 : 2;
+      ctx.strokeStyle = active ? '#fde047' : 'rgba(255,255,255,0.45)';
+      ctx.stroke();
+
+      ctx.fillStyle = icons[i].orb;
+      ctx.beginPath(); ctx.arc(mx, my + (i === 2 ? 4 : 0), 8.5, 0, Math.PI * 2); ctx.fill();
+      if (i === 3) {
+        ctx.fillStyle = icons[i].bg;
+        ctx.beginPath(); ctx.arc(mx + 4, my - 2, 7.5, 0, Math.PI * 2); ctx.fill();
+      }
+      ctx.restore();
+    }
+
+    const activeLead = leadCat || cats[0];
+    for (let i = 0; i < cats.length; i++) {
+      const fx = 290 + i * 28;
+      const fy = 35;
+      const st = cats[i].style;
+      ctx.fillStyle = st.body;
+      ctx.beginPath(); ctx.arc(fx, fy, 10.5, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath();
+      ctx.moveTo(fx - 9, fy - 5); ctx.lineTo(fx - 8, fy - 15); ctx.lineTo(fx - 2, fy - 8);
+      ctx.moveTo(fx + 9, fy - 5); ctx.lineTo(fx + 8, fy - 15); ctx.lineTo(fx + 2, fy - 8);
+      ctx.fill();
+      if (cats[i] === activeLead) {
+        ctx.fillStyle = '#ff2e63';
+        ctx.beginPath(); ctx.arc(fx, fy - 11, 3.8, 0, Math.PI * 2); ctx.fill();
+      }
+    }
+
+    // Earned-Only Big Stars Display
+    if (earnedStars.length > 0) {
+      const pillW = Math.min(460, 44 + earnedStars.length * (earnedStars.length > 10 ? Math.max(22, Math.floor(380 / earnedStars.length)) : 38));
+      roundRect(580, 10, pillW, 48, 24);
+      ctx.fillStyle = 'rgba(255, 245, 190, 0.14)';
+      ctx.fill();
+
+      for (let i = 0; i < earnedStars.length; i++) {
+        const pos = getEarnedStarPos(i);
+        if (pos.x > 1030) break;
+        const sc = earnedStars[i].pop;
+        ctx.save();
+        ctx.translate(pos.x, pos.y);
+        ctx.scale(sc, sc);
+        ctx.fillStyle = 'rgba(253, 224, 71, 0.28)';
+        ctx.beginPath(); ctx.arc(0, 0, 20, 0, Math.PI * 2); ctx.fill();
+
+        ctx.fillStyle = '#fde047';
+        ctx.strokeStyle = '#d97706';
+        ctx.lineWidth = 2.2;
+        drawStarShape(0, 0, 16, 7.5);
+        ctx.fill(); ctx.stroke();
+        ctx.restore();
+      }
+    }
+
+    // Sparkle Wand Respawn-Props Button
+    ctx.fillStyle = 'rgba(255,255,255,0.16)';
+    ctx.beginPath(); ctx.arc(1086, 34, 21, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = '#fde047';
+    ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.moveTo(1077, 43); ctx.lineTo(1091, 29); ctx.stroke();
+    ctx.fillStyle = '#fde047';
+    drawStarShape(1093, 27, 7.5, 3.5);
+    ctx.fill();
+
+    // Sound Toggle Button
+    ctx.fillStyle = 'rgba(255,255,255,0.16)';
+    ctx.beginPath(); ctx.arc(1146, 34, 21, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = soundOn ? '#fef08a' : '#94a3b8';
+    ctx.beginPath();
+    ctx.moveTo(1136, 30); ctx.lineTo(1143, 30); ctx.lineTo(1149, 24);
+    ctx.lineTo(1149, 44); ctx.lineTo(1143, 38); ctx.lineTo(1136, 38);
+    ctx.closePath();
+    ctx.fill();
+    if (soundOn) {
+      ctx.strokeStyle = '#fef08a';
+      ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.arc(1149, 34, 7, -0.7, 0.7); ctx.stroke();
+    } else {
+      ctx.strokeStyle = '#ef4444';
+      ctx.lineWidth = 2.5;
+      ctx.beginPath(); ctx.moveTo(1136, 24); ctx.lineTo(1156, 44); ctx.stroke();
+    }
+  }
+
+  function drawBottomCollectionTray() {
+    // Slim, Bright Display Shelf showing ONLY the row of knocked item icons (NO numbers!)
+    const trayG = ctx.createLinearGradient(0, TRAY_Y, 0, VH);
+    trayG.addColorStop(0, '#fff9eb');
+    trayG.addColorStop(1, '#fde6c4');
+    ctx.fillStyle = trayG;
+    ctx.fillRect(0, TRAY_Y, VW, VH - TRAY_Y);
+
+    ctx.fillStyle = '#f59e0b';
+    ctx.fillRect(0, TRAY_Y, VW, 5);
+    ctx.fillStyle = '#d97706';
+    ctx.fillRect(0, VH - 4, VW, 4);
+
+    const maxVisible = 21;
+    const startIdx = Math.max(0, collection.length - maxVisible);
+    for (let i = startIdx; i < collection.length; i++) {
+      const item = collection[i];
+      const pos = getTraySlotPos(i - startIdx);
+      ctx.save();
+      ctx.translate(pos.x, pos.y);
+      ctx.fillStyle = 'rgba(251, 191, 36, 0.22)';
+      ctx.beginPath(); ctx.arc(0, 2, 22, 0, Math.PI * 2); ctx.fill();
+
+      ctx.scale(1.02 * item.pop, 1.02 * item.pop);
+      if (item.kind === 'fish') {
+        ctx.fillStyle = '#facc15';
+        ctx.strokeStyle = '#b45309';
+        ctx.lineWidth = 2.2;
+        ctx.beginPath(); ctx.ellipse(-3, 0, 17, 10, 0, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(12, 0); ctx.lineTo(22, -7); ctx.lineTo(22, 7);
+        ctx.closePath();
+        ctx.fill(); ctx.stroke();
+      } else {
+        drawDetailedProp(PROP_TYPES[item.typeIdx], 38, 42);
+      }
+      ctx.restore();
+    }
+  }
+
+  function drawEffectsAndHints() {
+    for (const f of flyingIcons) {
+      const t = Math.min(1, f.t);
+      const ease = 1 - Math.pow(1 - t, 3);
+      const x = f.x + (f.tx - f.x) * ease;
+      const y = f.y + (f.ty - f.y) * ease - Math.sin(t * Math.PI) * 60;
+      ctx.save();
+      ctx.translate(x, y);
+      if (f.kind === 'star') {
+        ctx.fillStyle = '#fde047';
+        ctx.strokeStyle = '#d97706';
+        ctx.lineWidth = 2;
+        drawStarShape(0, 0, 18, 8, worldTime * 6);
+        ctx.fill(); ctx.stroke();
+      } else if (f.kind === 'fish') {
+        ctx.fillStyle = '#facc15';
+        ctx.beginPath(); ctx.ellipse(0, 0, 18, 10, 0, 0, Math.PI * 2); ctx.fill();
+      } else {
+        ctx.scale(0.95, 0.95);
+        drawDetailedProp(PROP_TYPES[f.typeIdx], 38, 42);
+      }
+      ctx.restore();
+    }
+
+    for (const b of floatingBadges) {
+      ctx.save();
+      ctx.globalAlpha = Math.min(1, b.life * 1.6);
+      ctx.fillStyle = '#fde047';
+      ctx.strokeStyle = '#b45309';
+      ctx.lineWidth = 1.5;
+      for (let k = 0; k < Math.min(b.count, 5); k++) {
+        drawStarShape(b.x + (k - (Math.min(b.count, 5) - 1) * 0.5) * 18, b.y, 9, 4.2);
+        ctx.fill(); ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    for (const p of particles) {
+      ctx.save();
+      ctx.globalAlpha = Math.max(0, p.life / p.maxLife);
+      ctx.fillStyle = p.color;
+      if (p.star) {
+        drawStarShape(p.x, p.y, p.r * 1.6, p.r * 0.7);
+        ctx.fill();
+      } else {
+        ctx.beginPath(); ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2); ctx.fill();
+      }
+      ctx.restore();
+    }
+
+    if (showHandHint && cats.length > 0) {
+      const c0 = leadCat || cats[0];
+      const slide = Math.sin(worldTime * 2.4) * 58;
+      const hx = c0.x + c0.w * 0.5 + slide;
+      const hy = c0.y + 16;
+
+      ctx.save();
+      ctx.strokeStyle = 'rgba(255,255,255,0.75)';
+      ctx.lineWidth = 4.5;
+      ctx.setLineDash([9, 8]);
+      ctx.beginPath();
+      ctx.moveTo(c0.x + c0.w * 0.5 - 58, hy);
+      ctx.lineTo(c0.x + c0.w * 0.5 + 58, hy);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      ctx.fillStyle = 'rgba(255,255,255,0.95)';
+      ctx.strokeStyle = '#475569';
+      ctx.lineWidth = 2.5;
+      ctx.beginPath(); ctx.arc(hx, hy + 13, 15, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+      for (let t = -1; t <= 1; t++) {
+        ctx.beginPath();
+        ctx.arc(hx + t * 10, hy - 3 + Math.abs(t) * 2, 5.5, 0, Math.PI * 2);
+        ctx.fill(); ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    if (stageTransitionAlpha > 0) {
+      ctx.fillStyle = `rgba(255, 250, 230, ${stageTransitionAlpha})`;
+      ctx.fillRect(0, TOP_H, VW, FLOOR_Y - TOP_H);
+    }
+  }
+
+  // ---------------- Main Animation Loop ----------------
+  let lastTime = performance.now();
+
+  function frame(now) {
+    const dt = Math.min(0.05, Math.max(0.001, (now - lastTime) / 1000));
+    lastTime = now;
+
+    worldTime += dt;
+    if (!isDragging) idleTime += dt;
+
+    updatePhysics(dt);
+
+    ctx.clearRect(0, 0, VW, VH);
+    drawSceneBackground();
+    drawShelvesAndMechanisms();
+    drawPersistentRoomTraces();
+    drawProps();
+    drawCats();
+    drawTopHUD();
+    drawBottomCollectionTray();
+    drawEffectsAndHints();
+
+    requestAnimationFrame(frame);
+  }
+
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
