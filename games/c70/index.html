@@ -1,0 +1,5331 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>さいごの ひとつぶ が でない</title>
+<style>
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
+  }
+  html, body {
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: #eef3f7;
+    touch-action: none;
+    font-family: "Hiragino Maru Gothic ProN", "Rounded Mplus 1c", "Yu Gothic", sans-serif;
+  }
+  canvas {
+    display: block;
+    width: 100vw;
+    height: 100vh;
+    touch-action: none;
+  }
+</style>
+</head>
+<body>
+<canvas id="gameCanvas"></canvas>
+<script>
+(() => {
+  'use strict';
+
+  const canvas = document.getElementById('gameCanvas');
+  const ctx = canvas.getContext('2d');
+
+  // iPad横画面に適した仮想基準座標系（画面外周も明るい背景で塗り広げ黒帯なし）
+  const BASE_W = 1200;
+  const BASE_H = 800;
+  let viewScale = 1;
+  let viewOffsetX = 0;
+  let viewOffsetY = 0;
+  let dpr = 1;
+
+  function resize() {
+    dpr = Math.min(window.devicePixelRatio || 1, 2);
+    canvas.width = Math.floor(window.innerWidth * dpr);
+    canvas.height = Math.floor(window.innerHeight * dpr);
+    const sx = window.innerWidth / BASE_W;
+    const sy = window.innerHeight / BASE_H;
+    viewScale = Math.min(sx, sy);
+    viewOffsetX = (window.innerWidth - BASE_W * viewScale) * 0.5;
+    viewOffsetY = (window.innerHeight - BASE_H * viewScale) * 0.5;
+  }
+  window.addEventListener('resize', resize);
+  resize();
+
+  function toWorld(clientX, clientY) {
+    return {
+      x: (clientX - viewOffsetX) / viewScale,
+      y: (clientY - viewOffsetY) / viewScale
+    };
+  }
+
+  // =========================================================================
+  // WebAudio 手続き合成サウンド（外部リソースなし）
+  // =========================================================================
+  const Sound = {
+    ctx: null,
+    muted: false,
+    lastShakeSound: 0,
+
+    init() {
+      if (!this.ctx) {
+        const AC = window.AudioContext || window.webkitAudioContext;
+        if (AC) this.ctx = new AC();
+      }
+      if (this.ctx && this.ctx.state === 'suspended') {
+        this.ctx.resume();
+      }
+    },
+
+    canPlay() {
+      return this.ctx && !this.muted && this.ctx.state === 'running';
+    },
+
+    playShake(power) {
+      if (!this.canPlay()) return;
+      const now = this.ctx.currentTime;
+      if (now - this.lastShakeSound < 0.075) return;
+      this.lastShakeSound = now;
+
+      const dur = 0.09;
+      const bufSize = Math.floor(this.ctx.sampleRate * dur);
+      const buf = this.ctx.createBuffer(1, bufSize, this.ctx.sampleRate);
+      const data = buf.getChannelData(0);
+      for (let i = 0; i < bufSize; i++) {
+        const env = Math.sin((i / bufSize) * Math.PI);
+        data[i] = (Math.random() * 2 - 1) * env;
+      }
+      const noise = this.ctx.createBufferSource();
+      noise.buffer = buf;
+
+      const filter = this.ctx.createBiquadFilter();
+      filter.type = 'bandpass';
+      filter.frequency.setValueAtTime(520 + Math.min(power * 700, 1050), now);
+      filter.Q.value = 2.0;
+
+      const gain = this.ctx.createGain();
+      gain.gain.setValueAtTime(Math.min(0.26, 0.09 + power * 0.18), now);
+
+      noise.connect(filter);
+      filter.connect(gain);
+      gain.connect(this.ctx.destination);
+      noise.start(now);
+    },
+
+    playPop(comboIndex = 0) {
+      if (!this.canPlay()) return;
+      const now = this.ctx.currentTime;
+      const notes = [523.25, 587.33, 659.25, 783.99, 880.0, 1046.5, 1174.66];
+      const baseFreq = notes[comboIndex % notes.length];
+
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(baseFreq * 0.72, now);
+      osc.frequency.exponentialRampToValueAtTime(baseFreq * 1.38, now + 0.09);
+
+      gain.gain.setValueAtTime(0.26, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.19);
+
+      osc.connect(gain);
+      gain.connect(this.ctx.destination);
+      osc.start(now);
+      osc.stop(now + 0.2);
+    },
+
+    playLand(comboIndex = 0) {
+      if (!this.canPlay()) return;
+      const now = this.ctx.currentTime;
+      const notes = [659.25, 783.99, 880.0, 1046.5, 1174.66, 1318.5];
+      const f = notes[comboIndex % notes.length];
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(f, now);
+      osc.frequency.exponentialRampToValueAtTime(f * 1.2, now + 0.07);
+      gain.gain.setValueAtTime(0.18, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.12);
+      osc.connect(gain);
+      gain.connect(this.ctx.destination);
+      osc.start(now);
+      osc.stop(now + 0.13);
+    },
+
+    playDrink() {
+      if (!this.canPlay()) return;
+      const now = this.ctx.currentTime;
+      for (let i = 0; i < 2; i++) {
+        const t = now + i * 0.2;
+        const osc = this.ctx.createOscillator();
+        const gain = this.ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(290, t);
+        osc.frequency.exponentialRampToValueAtTime(155, t + 0.11);
+        osc.frequency.exponentialRampToValueAtTime(350, t + 0.18);
+
+        gain.gain.setValueAtTime(0.001, t);
+        gain.gain.linearRampToValueAtTime(0.21, t + 0.04);
+        gain.gain.exponentialRampToValueAtTime(0.001, t + 0.19);
+
+        osc.connect(gain);
+        gain.connect(this.ctx.destination);
+        osc.start(t);
+        osc.stop(t + 0.2);
+      }
+    },
+
+    playHandSlap() {
+      if (!this.canPlay()) return;
+      const now = this.ctx.currentTime;
+      [0, 0.13].forEach((off, idx) => {
+        const t = now + off;
+        const osc = this.ctx.createOscillator();
+        const gain = this.ctx.createGain();
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(280 + idx * 60, t);
+        osc.frequency.exponentialRampToValueAtTime(110, t + 0.1);
+        gain.gain.setValueAtTime(0.28, t);
+        gain.gain.exponentialRampToValueAtTime(0.001, t + 0.11);
+        osc.connect(gain);
+        gain.connect(this.ctx.destination);
+        osc.start(t);
+        osc.stop(t + 0.12);
+      });
+    },
+
+    playMalletBonk() {
+      if (!this.canPlay()) return;
+      const now = this.ctx.currentTime;
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(180, now);
+      osc.frequency.exponentialRampToValueAtTime(420, now + 0.07);
+      osc.frequency.exponentialRampToValueAtTime(95, now + 0.24);
+
+      gain.gain.setValueAtTime(0.36, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.26);
+
+      osc.connect(gain);
+      gain.connect(this.ctx.destination);
+      osc.start(now);
+      osc.stop(now + 0.27);
+    },
+
+    playStir() {
+      if (!this.canPlay()) return;
+      const now = this.ctx.currentTime;
+      [880, 1108, 1318, 1046].forEach((freq, idx) => {
+        const t = now + idx * 0.1;
+        const osc = this.ctx.createOscillator();
+        const gain = this.ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(freq, t);
+        gain.gain.setValueAtTime(0.15, t);
+        gain.gain.exponentialRampToValueAtTime(0.001, t + 0.15);
+        osc.connect(gain);
+        gain.connect(this.ctx.destination);
+        osc.start(t);
+        osc.stop(t + 0.16);
+      });
+    },
+
+    playBrakeAndTaunt(isTongue) {
+      if (!this.canPlay()) return;
+      const now = this.ctx.currentTime;
+      // キュキュッ！ブレーキ音＋あっかんべー音
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = isTongue ? 'sawtooth' : 'triangle';
+      if (isTongue) {
+        osc.frequency.setValueAtTime(980, now);
+        osc.frequency.exponentialRampToValueAtTime(460, now + 0.12);
+        osc.frequency.setValueAtTime(620, now + 0.14);
+        osc.frequency.linearRampToValueAtTime(520, now + 0.34);
+      } else {
+        osc.frequency.setValueAtTime(540, now);
+        osc.frequency.exponentialRampToValueAtTime(920, now + 0.11);
+        osc.frequency.exponentialRampToValueAtTime(380, now + 0.28);
+      }
+      gain.gain.setValueAtTime(0.18, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.36);
+      osc.connect(gain);
+      gain.connect(this.ctx.destination);
+      osc.start(now);
+      osc.stop(now + 0.38);
+    },
+
+    playJam() {
+      if (!this.canPlay()) return;
+      const now = this.ctx.currentTime;
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(360, now);
+      osc.frequency.exponentialRampToValueAtTime(160, now + 0.18);
+      gain.gain.setValueAtTime(0.22, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.19);
+      osc.connect(gain);
+      gain.connect(this.ctx.destination);
+      osc.start(now);
+      osc.stop(now + 0.2);
+    },
+
+    playFan() {
+      if (!this.canPlay()) return;
+      const now = this.ctx.currentTime;
+      const dur = 0.85;
+      const bufSize = Math.floor(this.ctx.sampleRate * dur);
+      const buf = this.ctx.createBuffer(1, bufSize, this.ctx.sampleRate);
+      const data = buf.getChannelData(0);
+      for (let i = 0; i < bufSize; i++) {
+        const p = i / bufSize;
+        const env = Math.sin(p * Math.PI);
+        data[i] = (Math.random() * 2 - 1) * env;
+      }
+      const noise = this.ctx.createBufferSource();
+      noise.buffer = buf;
+
+      const filter = this.ctx.createBiquadFilter();
+      filter.type = 'lowpass';
+      filter.frequency.setValueAtTime(320, now);
+      filter.frequency.linearRampToValueAtTime(840, now + 0.4);
+      filter.frequency.linearRampToValueAtTime(280, now + dur);
+
+      const gain = this.ctx.createGain();
+      gain.gain.setValueAtTime(0.26, now);
+
+      noise.connect(filter);
+      filter.connect(gain);
+      gain.connect(this.ctx.destination);
+      noise.start(now);
+    },
+
+    playMagnet() {
+      if (!this.canPlay()) return;
+      const now = this.ctx.currentTime;
+      const osc = this.ctx.createOscillator();
+      const lfo = this.ctx.createOscillator();
+      const lfoGain = this.ctx.createGain();
+      const gain = this.ctx.createGain();
+
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(220, now);
+      osc.frequency.linearRampToValueAtTime(350, now + 0.55);
+      osc.frequency.linearRampToValueAtTime(140, now + 0.8);
+
+      lfo.frequency.value = 28;
+      lfoGain.gain.value = 48;
+      lfo.connect(lfoGain);
+      lfoGain.connect(osc.frequency);
+
+      gain.gain.setValueAtTime(0.15, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.85);
+
+      osc.connect(gain);
+      gain.connect(this.ctx.destination);
+      lfo.start(now);
+      osc.start(now);
+      lfo.stop(now + 0.86);
+      osc.stop(now + 0.86);
+    },
+
+    playTurntable() {
+      if (!this.canPlay()) return;
+      const now = this.ctx.currentTime;
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(190, now);
+      osc.frequency.exponentialRampToValueAtTime(900, now + 0.9);
+      gain.gain.setValueAtTime(0.22, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.95);
+      osc.connect(gain);
+      gain.connect(this.ctx.destination);
+      osc.start(now);
+      osc.stop(now + 0.96);
+    },
+
+    playUnlock() {
+      if (!this.canPlay()) return;
+      const now = this.ctx.currentTime;
+      [523.25, 659.25, 783.99, 1046.5].forEach((f, i) => {
+        const t = now + i * 0.065;
+        const osc = this.ctx.createOscillator();
+        const gain = this.ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(f, t);
+        gain.gain.setValueAtTime(0.17, t);
+        gain.gain.exponentialRampToValueAtTime(0.001, t + 0.23);
+        osc.connect(gain);
+        gain.connect(this.ctx.destination);
+        osc.start(t);
+        osc.stop(t + 0.24);
+      });
+    },
+
+    lastGiggleTime: 0,
+
+    playZoomOpen(isClose = false) {
+      if (!this.canPlay()) return;
+      const now = this.ctx.currentTime;
+      const seq = isClose ? [880, 659.25, 523.25] : [440, 587.33, 783.99, 1046.5];
+      seq.forEach((f, i) => {
+        const t = now + i * 0.055;
+        const osc = this.ctx.createOscillator();
+        const gain = this.ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(f, t);
+        gain.gain.setValueAtTime(0.16, t);
+        gain.gain.exponentialRampToValueAtTime(0.001, t + 0.19);
+        osc.connect(gain);
+        gain.connect(this.ctx.destination);
+        osc.start(t);
+        osc.stop(t + 0.2);
+      });
+    },
+
+    playTickleGiggle(progress = 0) {
+      if (!this.canPlay()) return;
+      const now = this.ctx.currentTime;
+      if (now - this.lastGiggleTime < 0.095) return;
+      this.lastGiggleTime = now;
+      const notes = [659.25, 783.99, 880.0, 987.77, 1046.5, 1174.66];
+      const base = notes[Math.floor(Math.random() * notes.length)] * (1 + progress * 0.16);
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(base, now);
+      osc.frequency.exponentialRampToValueAtTime(base * 1.24, now + 0.045);
+      osc.frequency.exponentialRampToValueAtTime(base * 0.94, now + 0.09);
+      gain.gain.setValueAtTime(0.16, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.1);
+      osc.connect(gain);
+      gain.connect(this.ctx.destination);
+      osc.start(now);
+      osc.stop(now + 0.11);
+    },
+
+    playLaughAndSlide() {
+      if (!this.canPlay()) return;
+      const now = this.ctx.currentTime;
+      // ケタケタ笑って力が抜ける音＋口元へすべり上がる音
+      [783.99, 987.77, 880, 1046.5, 987.77].forEach((f, i) => {
+        const t = now + i * 0.08;
+        const osc = this.ctx.createOscillator();
+        const gain = this.ctx.createGain();
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(f, t);
+        gain.gain.setValueAtTime(0.17, t);
+        gain.gain.exponentialRampToValueAtTime(0.001, t + 0.11);
+        osc.connect(gain);
+        gain.connect(this.ctx.destination);
+        osc.start(t);
+        osc.stop(t + 0.12);
+      });
+      const slideOsc = this.ctx.createOscillator();
+      const slideGain = this.ctx.createGain();
+      slideOsc.type = 'sine';
+      slideOsc.frequency.setValueAtTime(380, now + 0.36);
+      slideOsc.frequency.exponentialRampToValueAtTime(1120, now + 1.25);
+      slideGain.gain.setValueAtTime(0.001, now + 0.35);
+      slideGain.gain.linearRampToValueAtTime(0.18, now + 0.48);
+      slideGain.gain.exponentialRampToValueAtTime(0.001, now + 1.3);
+      slideOsc.connect(slideGain);
+      slideGain.connect(this.ctx.destination);
+      slideOsc.start(now + 0.35);
+      slideOsc.stop(now + 1.32);
+    },
+
+    playBirdChirp(step = 0) {
+      if (!this.canPlay()) return;
+      const now = this.ctx.currentTime;
+      const base = 1180 + (step % 4) * 90;
+      [0, 0.11].forEach((off, idx) => {
+        const t = now + off;
+        const osc = this.ctx.createOscillator();
+        const gain = this.ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(base + idx * 140, t);
+        osc.frequency.exponentialRampToValueAtTime(base + 420 + idx * 180, t + 0.055);
+        osc.frequency.exponentialRampToValueAtTime(base + 120, t + 0.095);
+        gain.gain.setValueAtTime(0.15, t);
+        gain.gain.exponentialRampToValueAtTime(0.001, t + 0.11);
+        osc.connect(gain);
+        gain.connect(this.ctx.destination);
+        osc.start(t);
+        osc.stop(t + 0.12);
+      });
+    },
+
+    playBirdChorus() {
+      if (!this.canPlay()) return;
+      const now = this.ctx.currentTime;
+      [1046.5, 1318.5, 1567.98, 2093.0].forEach((f, idx) => {
+        const t = now + idx * 0.045;
+        const osc = this.ctx.createOscillator();
+        const gain = this.ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(f * 0.92, t);
+        osc.frequency.exponentialRampToValueAtTime(f * 1.18, t + 0.06);
+        osc.frequency.exponentialRampToValueAtTime(f, t + 0.13);
+        gain.gain.setValueAtTime(0.12, t);
+        gain.gain.exponentialRampToValueAtTime(0.001, t + 0.15);
+        osc.connect(gain);
+        gain.connect(this.ctx.destination);
+        osc.start(t);
+        osc.stop(t + 0.16);
+      });
+    },
+
+    playCosplayEquip() {
+      if (!this.canPlay()) return;
+      const now = this.ctx.currentTime;
+      [698.46, 1046.5].forEach((f, idx) => {
+        const t = now + idx * 0.055;
+        const osc = this.ctx.createOscillator();
+        const gain = this.ctx.createGain();
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(f, t);
+        gain.gain.setValueAtTime(0.15, t);
+        gain.gain.exponentialRampToValueAtTime(0.001, t + 0.14);
+        osc.connect(gain);
+        gain.connect(this.ctx.destination);
+        osc.start(t);
+        osc.stop(t + 0.15);
+      });
+    },
+
+    playFinale() {
+      if (!this.canPlay()) return;
+      const now = this.ctx.currentTime;
+      const melody = [
+        { f: 523.25, t: 0.0, d: 0.16 },
+        { f: 659.25, t: 0.14, d: 0.16 },
+        { f: 783.99, t: 0.28, d: 0.16 },
+        { f: 1046.5, t: 0.42, d: 0.45 },
+        { f: 880.00, t: 0.62, d: 0.18 },
+        { f: 1046.5, t: 0.80, d: 0.65 },
+        { f: 1318.5, t: 0.82, d: 0.65 }
+      ];
+      melody.forEach(n => {
+        const osc = this.ctx.createOscillator();
+        const gain = this.ctx.createGain();
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(n.f, now + n.t);
+        gain.gain.setValueAtTime(0.21, now + n.t);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + n.t + n.d);
+        osc.connect(gain);
+        gain.connect(this.ctx.destination);
+        osc.start(now + n.t);
+        osc.stop(now + n.t + n.d + 0.02);
+      });
+    }
+  };
+
+  // =========================================================================
+  // ゲーム定数・同じテーブル上にどんどん積み上がる8種類の手段定義
+  // =========================================================================
+  const TOTAL_KERNELS = 24;
+
+  // 下の細く明るいコレクション帯に溜まる8種類の手段（素手→木槌→スプーン→扇風機→磁石→回転台とエスカレート！）
+  const METHODS = [
+    { id: 'shake',     color: '#ff9800' }, // 0: 振る
+    { id: 'drink',     color: '#29b6f6' }, // 1: のむ
+    { id: 'hand_slap', color: '#ff8a65' }, // 2: 素手で叩く（最初からテーブルに待機）
+    { id: 'mallet',    color: '#c77c43' }, // 3: 木槌でコンコン（段階1でテーブル左に登場）
+    { id: 'spoon',     color: '#78909c' }, // 4: スプーンでかき混ぜ（段階2でテーブル右に登場）
+    { id: 'fan',       color: '#039be5' }, // 5: 大きな扇風機（段階2後半〜段階3で左に登場）
+    { id: 'magnet',    color: '#e53935' }, // 6: 大きなU字磁石（段階3で缶の上方に登場）
+    { id: 'turntable', color: '#ffb300' }  // 7: ぐるぐる回転台（最終決戦で缶の真下に登場）
+  ];
+
+  // お皿の上にくっきり高く積み上がる24粒のピラミッド山スロット（7 + 6 + 5 + 4 + 2 = 24粒）
+  const PLATE_SLOTS = [];
+  (() => {
+    const rows = [7, 6, 5, 4, 2];
+    let yOff = 0;
+    rows.forEach((count, rIdx) => {
+      const spacing = 25;
+      const startX = -((count - 1) * spacing) * 0.5;
+      for (let i = 0; i < count; i++) {
+        PLATE_SLOTS.push({
+          dx: startX + i * spacing + (rIdx % 2 === 1 ? 1.5 : -1.5),
+          dy: -yOff,
+          rot: ((i * 0.55 + rIdx * 0.95) % 1.0) - 0.5
+        });
+      }
+      yOff += 20;
+    });
+  })();
+
+  // =========================================================================
+  // ゲーム状態
+  // =========================================================================
+  const state = {
+    time: 0,
+    stage: 0,           // 0:朝, 1:昼, 2:午後, 3:拡大対決, 4:ご褒美（同じ明るいテーブル場面のまま道具が増えていく）
+    stageBlend: 0,
+    stageTimer: 0,
+    idleTimer: 0,
+    hasShakenOnce: false,
+    timeSinceShake: 99,
+
+    // 大きく見やすい缶の状態＋振る手応え（大きな傾き・伸縮・残像）
+    canHomeX: 495,
+    canHomeY: 408,
+    canX: 495,
+    canY: 408,
+    canVx: 0,
+    canVy: 0,
+    canAngle: 0,
+    canTargetAngle: 0,
+    canScale: 1.0,      // 通常1.0（244x358）、段階3の対決では1.24倍にズームしつつ周りの全道具も同居！
+    canSquashX: 1.0,
+    canSquashY: 1.0,
+    canAfterimages: [], // 速くドラッグしたときの気持ちいい残像リスト
+    afterimageSpawnAcc: 0,
+    shakeRingAlpha: 0,
+
+    // ドラッグ状態
+    draggingCan: false,
+    dragPointerId: null,
+    dragOffX: 0,
+    dragOffY: 0,
+    prevCanX: 495,
+    prevCanY: 408,
+
+    // スープの液面スロッシング（傾きや振りでリアルに波打つ）＆渦の状態
+    soupLevel: 0.88,
+    soupDisplayLevel: 0.88,
+    sloshTilt: 0,       // 缶の傾きや横加速度で揺り返す液面の傾き角
+    sloshVel: 0,
+    swirlEnergy: 0,     // 0.0 ~ 1.0（渦と上昇流の強さ）
+    swirlHoldTimer: 0,
+    swirlDir: 1,
+    swirlPhase: 0,
+    wavePhase: 0,
+
+    // 同じ場所に順番に積み上がっていく手段の解放フラグ＆登場ポップ演出
+    unlockedTools: {
+      hand: true,       // 素手で叩く（最初から）
+      mallet: false,    // 木槌
+      spoon: false,     // スプーン
+      fan: false,       // 大きな扇風機
+      magnet: false,    // 大きな磁石
+      turntable: false, // 回転台
+      magnifier: false  // 拡充1：最後の1粒で登場する「むしめがね」
+    },
+    toolAppearScale: {
+      hand: 1,
+      mallet: 0,
+      spoon: 0,
+      fan: 0,
+      magnet: 0,
+      turntable: 0,
+      magnifier: 0
+    },
+
+    // アクション演出タイマー
+    drinkAnim: 0,
+    drinkPourQueue: [],
+    pourStreamAlpha: 0,
+    handSlapAnim: 0,    // 素手でパンパン叩くアニメ
+    malletAnim: 0,      // 木槌が振り下ろされてポコッと叩くアニメ
+    spoonTimer: 0,      // スプーンでかき混ぜるアニメ
+    fanTimer: 0,        // 大きな扇風機の強風アニメ
+    magnetTimer: 0,     // 大きな磁石のビビビ振動アニメ
+    turntableTimer: 0,  // 回転台のぐるぐるアニメ
+    turntableSpin: 0,
+    tableHitBounce: 0,
+    jamFlash: 0,
+
+    // 最後の1粒（1.45倍サイズ・イタズラ顔）の専用リアクション状態
+    lastKernelEscapes: 0,
+    lastReactionType: 'none', // 'none' | 'cling' (フチにしがみつき) | 'tongue' (急ブレーキ＆舌出し)
+    lastReactionTimer: 0,
+    lastKernelMode: 'normal', // 'normal' | 'rim_hide' | 'bubble_hide' | 'dizzy'
+    lastKernelHideSide: -1,
+    lastKernelBubbleR: 0,
+    readyForFinalPop: false,
+
+    // コレクション
+    triedMethods: new Array(METHODS.length).fill(false),
+    methodPopScale: new Array(METHODS.length).fill(1),
+    kernelsInCan: [],
+    flyingKernels: [],
+    platedKernels: [],
+
+    // ご褒美演出
+    finaleTimer: 0,
+    plateWaveTimer: 0,
+    plateGlowAlpha: 0,
+
+    // 常時動く控えめな環境要素（浮遊楕円は一切なし！）
+    steams: [],
+    sparkles: [],
+    clouds: [],
+    benchBird: { hopPhase: 0, peckTimer: 1.5 },
+    soupBubbles: [],
+    celebrationStars: [],
+
+    // ★ 拡充1：ズームイン対決段階の状態
+    zoomMode: 'none',       // 'none' | 'opening' | 'open' | 'sliding' | 'closing'
+    zoomBlend: 0,
+    zoomCompleted: false,
+    zoomIdleTimer: 0,
+    zoomDragging: false,
+    zoomPointerId: null,
+    zoomFingerX: 600,
+    zoomFingerY: 430,
+    zoomPrevFingerX: 600,
+    zoomPrevFingerY: 430,
+    zoomFingerAlpha: 0,
+    zoomKernel: {
+      x: 600,
+      y: 450,
+      vx: 0,
+      vy: 0,
+      tickle: 0,
+      wiggle: 0,
+      blush: 0,
+      pauseTimer: 0,
+      fleeTimer: 0,
+      slideTimer: 0,
+      startX: 600,
+      startY: 450,
+      rot: 0
+    },
+
+    // ★ 拡充2：小鳥の応援連鎖・背景の仲間・一斉ジャンプ・紙吹雪フィナーレ
+    birdMilestoneLevel: 0,
+    critterCheerJump: 0,
+    allKernelsJumpTimer: 0,
+    blueBird: {
+      phase: 'bench',       // 'bench' | 'to_plate' | 'cheering' | 'to_bench' | 'finale_fly'
+      x: 860,
+      y: 381,
+      sx: 860,
+      sy: 381,
+      tx: 860,
+      ty: 381,
+      flightT: 0,
+      flightDur: 0.75,
+      cheerTimer: 0,
+      wingPhase: 0,
+      facing: -1,
+      noteTimer: 0
+    },
+    bgFriends: [],          // 5粒ごとに1匹ずつ背景に増える仲間の鳥・リス
+    birdNotes: [],          // 応援音符パーティクル
+    finaleFlock: [],        // フィナーレで紙吹雪と一緒に飛び立つ小鳥たち
+    confetti: [],           // フィナーレのカラフル紙吹雪
+
+    // ★ 拡充3：缶の痕跡（へこみ・擦り傷・ばんそうこう）＆最後の1粒の対抗コスプレ蓄積
+    canTraces: [],          // { id, pop }
+    kernelCosplay: []       // { id, pop } 0:helmet, 1:shield, 2:goggles, 3:cape, 4:boots, 5:sword
+  };
+
+  // =========================================================================
+  // 環境要素の初期化とリセット
+  // =========================================================================
+  function initDecorations() {
+    state.steams = [];
+    for (let i = 0; i < 7; i++) {
+      state.steams.push({
+        phase: (i / 7) * Math.PI * 2,
+        y: (i / 7) * 125,
+        xOff: (Math.random() - 0.5) * 36,
+        speed: 26 + Math.random() * 12,
+        size: 14 + Math.random() * 12
+      });
+    }
+
+    state.clouds = [
+      { x: 180, y: 92,  s: 1.0,  v: 8.5 },
+      { x: 620, y: 72,  s: 0.85, v: 6.5 },
+      { x: 1020, y: 108, s: 0.95, v: 7.5 }
+    ];
+
+    state.soupBubbles = [];
+    for (let i = 0; i < 10; i++) {
+      state.soupBubbles.push({
+        lx: (Math.random() - 0.5) * 0.82,
+        ly: Math.random(),
+        r: 3 + Math.random() * 4.5,
+        speed: 0.24 + Math.random() * 0.25,
+        wobble: Math.random() * Math.PI * 2
+      });
+    }
+  }
+
+  function resetGame() {
+    state.stage = 0;
+    state.stageBlend = 0;
+    state.stageTimer = 0;
+    state.idleTimer = 3.5;
+    state.hasShakenOnce = false;
+    state.timeSinceShake = 99;
+
+    state.canHomeX = 495;
+    state.canHomeY = 408;
+    state.canX = state.canHomeX;
+    state.canY = state.canHomeY;
+    state.canVx = 0;
+    state.canVy = 0;
+    state.canAngle = 0;
+    state.canTargetAngle = 0;
+    state.canScale = 1.0;
+    state.canSquashX = 1.0;
+    state.canSquashY = 1.0;
+    state.canAfterimages = [];
+    state.afterimageSpawnAcc = 0;
+    state.shakeRingAlpha = 0;
+
+    state.draggingCan = false;
+    state.dragPointerId = null;
+
+    state.soupLevel = 0.88;
+    state.soupDisplayLevel = 0.88;
+    state.sloshTilt = 0;
+    state.sloshVel = 0;
+    state.swirlEnergy = 0;
+    state.swirlHoldTimer = 0;
+    state.swirlDir = 1;
+    state.swirlPhase = 0;
+
+    state.unlockedTools.hand = true;
+    state.unlockedTools.mallet = false;
+    state.unlockedTools.spoon = false;
+    state.unlockedTools.fan = false;
+    state.unlockedTools.magnet = false;
+    state.unlockedTools.turntable = false;
+    state.unlockedTools.magnifier = false;
+
+    state.toolAppearScale.hand = 1;
+    state.toolAppearScale.mallet = 0;
+    state.toolAppearScale.spoon = 0;
+    state.toolAppearScale.fan = 0;
+    state.toolAppearScale.magnet = 0;
+    state.toolAppearScale.turntable = 0;
+    state.toolAppearScale.magnifier = 0;
+
+    state.drinkAnim = 0;
+    state.drinkPourQueue = [];
+    state.pourStreamAlpha = 0;
+    state.handSlapAnim = 0;
+    state.malletAnim = 0;
+    state.spoonTimer = 0;
+    state.fanTimer = 0;
+    state.magnetTimer = 0;
+    state.turntableTimer = 0;
+    state.turntableSpin = 0;
+    state.tableHitBounce = 0;
+    state.jamFlash = 0;
+
+    state.lastKernelEscapes = 0;
+    state.lastReactionType = 'none';
+    state.lastReactionTimer = 0;
+    state.lastKernelMode = 'normal';
+    state.lastKernelHideSide = -1;
+    state.lastKernelBubbleR = 0;
+    state.readyForFinalPop = false;
+
+    state.triedMethods.fill(false);
+    state.methodPopScale.fill(1);
+
+    state.kernelsInCan = [];
+    state.flyingKernels = [];
+    state.platedKernels = [];
+    state.sparkles = [];
+    state.celebrationStars = [];
+    state.finaleTimer = 0;
+    state.plateWaveTimer = 0;
+    state.plateGlowAlpha = 0;
+
+    // 拡充1リセット
+    state.zoomMode = 'none';
+    state.zoomBlend = 0;
+    state.zoomCompleted = false;
+    state.zoomIdleTimer = 0;
+    state.zoomDragging = false;
+    state.zoomPointerId = null;
+    state.zoomFingerAlpha = 0;
+    state.zoomKernel = {
+      x: 600,
+      y: 450,
+      vx: 0,
+      vy: 0,
+      tickle: 0,
+      wiggle: 0,
+      blush: 0,
+      pauseTimer: 0,
+      fleeTimer: 0,
+      slideTimer: 0,
+      startX: 600,
+      startY: 450,
+      rot: 0
+    };
+
+    // 拡充2リセット
+    state.birdMilestoneLevel = 0;
+    state.critterCheerJump = 0;
+    state.allKernelsJumpTimer = 0;
+    state.blueBird = {
+      phase: 'bench',
+      x: 860,
+      y: 381,
+      sx: 860,
+      sy: 381,
+      tx: 860,
+      ty: 381,
+      flightT: 0,
+      flightDur: 0.75,
+      cheerTimer: 0,
+      wingPhase: 0,
+      facing: -1,
+      noteTimer: 0
+    };
+    state.bgFriends = [];
+    state.birdNotes = [];
+    state.finaleFlock = [];
+    state.confetti = [];
+
+    // 拡充3リセット
+    state.canTraces = [];
+    state.kernelCosplay = [];
+
+    // 24粒のコーン粒を生成（最後の1粒だけは1.46倍の特大イタズラ親分サイズ！）
+    for (let i = 0; i < TOTAL_KERNELS; i++) {
+      const isLast = (i === TOTAL_KERNELS - 1);
+      const col = i % 6;
+      const row = Math.floor(i / 6);
+
+      let targetPeakLy;
+      if (isLast) {
+        targetPeakLy = -0.82;
+      } else if (i < 17) {
+        targetPeakLy = -0.88 + (i / 17) * 0.56;
+      } else {
+        targetPeakLy = -0.28 + ((i - 17) / 6) * 0.30;
+      }
+
+      state.kernelsInCan.push({
+        id: i,
+        isLast,
+        lx: -0.58 + col * 0.23 + (Math.random() - 0.5) * 0.06,
+        ly: 0.44 + row * 0.095 + (Math.random() - 0.5) * 0.03,
+        orbitPhase: (i / TOTAL_KERNELS) * Math.PI * 2 + (i % 3) * 0.4,
+        orbitRadius: 0.44 + (i % 5) * 0.08,
+        targetPeakLy,
+        sinkSpeed: 0.23 + (i % 5) * 0.026,
+        rushToMouth: false,
+        depthZ: 0,
+        rot: isLast ? 0 : Math.random() * Math.PI * 2,
+        // ★ 指摘1：最後の1粒だけを他の粒の約1.45倍の大きさに！
+        sizeScale: isLast ? 1.46 : (0.96 + (i % 3) * 0.04),
+        dizzyAngle: 0
+      });
+    }
+  }
+
+  initDecorations();
+  resetGame();
+
+  // =========================================================================
+  // 座標・当たり判定ヘルパー（同じテーブルの缶の周りに手段がどんどん増えていく配置）
+  // =========================================================================
+  function getCanDimensions() {
+    const w = 244 * state.canScale;
+    const h = 358 * state.canScale;
+    return { w, h };
+  }
+
+  function getCanMouthWorldPos() {
+    const { w, h } = getCanDimensions();
+    const localX = w * 0.21 * state.canSquashX;
+    const localY = -h * 0.49 * state.canSquashY;
+    const cosA = Math.cos(state.canAngle);
+    const sinA = Math.sin(state.canAngle);
+    return {
+      x: state.canX + localX * cosA - localY * sinA,
+      y: state.canY + localX * sinA + localY * cosA
+    };
+  }
+
+  function getPlatePos() {
+    if (state.stage === 4) {
+      return { x: 780, y: 595 };
+    }
+    return { x: 965, y: 618 };
+  }
+
+  function getDrinkButton() {
+    return { x: 975, y: 360, r: 80 };
+  }
+
+  function getSoundButton() {
+    return { x: 1148, y: 46, r: 26 };
+  }
+
+  function getReplayButton() {
+    return { x: 1082, y: 46, r: 26 };
+  }
+
+  function getCollectionSlotPos(idx) {
+    const barW = 740;
+    const startX = (BASE_W - barW) * 0.5 + 54;
+    const step = 88;
+    return { x: startX + idx * step, y: BASE_H - 36 };
+  }
+
+  // 缶の周りに順番に積み上がる6つの手段オブジェクト座標
+  function getHandPropCircle() {
+    if (state.stage === 4 || !state.unlockedTools.hand) return null;
+    return { x: 302, y: 612, r: 48 };
+  }
+
+  function getMalletPropCircle() {
+    if (state.stage === 4 || !state.unlockedTools.mallet) return null;
+    return { x: 185, y: 562, r: 52 };
+  }
+
+  function getSpoonPropCircle() {
+    if (state.stage === 4 || !state.unlockedTools.spoon) return null;
+    return { x: 735, y: 558, r: 50 };
+  }
+
+  function getFanPropCircle() {
+    if (state.stage === 4 || !state.unlockedTools.fan) return null;
+    return { x: 138, y: 358, r: 72 };
+  }
+
+  function getMagnetPropCircle() {
+    if (state.stage === 4 || !state.unlockedTools.magnet) return null;
+    return { x: 495, y: 92, r: 66 };
+  }
+
+  function getTurntablePropCircle() {
+    if (state.stage === 4 || !state.unlockedTools.turntable) return null;
+    return { x: 495, y: 678, r: 72 };
+  }
+
+  // ★ 拡充1：最後の1粒だけになったときに缶の右上に現れる「むしめがね」アイコン座標
+  function getMagnifierPropCircle() {
+    if (state.stage === 4 || !state.unlockedTools.magnifier || state.zoomCompleted) return null;
+    return { x: 726, y: 242, r: 58 };
+  }
+
+  function getZoomCloseButton() {
+    return { x: 64, y: 46, r: 28 };
+  }
+
+  // =========================================================================
+  // キラキラ・手段記録・同じ場所への道具エスカレーション解放
+  // =========================================================================
+  function spawnSparkles(x, y, count, color = '#ffd54f') {
+    for (let i = 0; i < count; i++) {
+      const ang = (Math.PI * 2 * i) / count + (Math.random() - 0.5) * 0.45;
+      const spd = 70 + Math.random() * 150;
+      state.sparkles.push({
+        x,
+        y,
+        vx: Math.cos(ang) * spd,
+        vy: Math.sin(ang) * spd - 35,
+        r: 6 + Math.random() * 8,
+        life: 0.7 + Math.random() * 0.45,
+        maxLife: 1.15,
+        color,
+        rot: Math.random() * Math.PI
+      });
+    }
+  }
+
+  function unlockToolWithPop(key, x, y, color) {
+    if (state.unlockedTools[key]) return;
+    state.unlockedTools[key] = true;
+    state.toolAppearScale[key] = 0.05;
+    spawnSparkles(x, y, 18, color);
+    Sound.playUnlock();
+  }
+
+  function recordMethod(index) {
+    if (!state.triedMethods[index]) {
+      state.triedMethods[index] = true;
+      state.methodPopScale[index] = 1.7;
+      const slotPos = getCollectionSlotPos(index);
+      spawnSparkles(slotPos.x, slotPos.y, 10, METHODS[index].color);
+      checkEscalationUnlocks();
+    } else {
+      state.methodPopScale[index] = Math.max(state.methodPopScale[index], 1.28);
+    }
+  }
+
+  function countTriedMethods() {
+    let c = 0;
+    for (let i = 0; i < state.triedMethods.length; i++) {
+      if (state.triedMethods[i]) c++;
+    }
+    return c;
+  }
+
+  // ★ 指摘2：同じ場所に手段がどんどん積み上がるエスカレーション連鎖！
+  // 素手で叩く → 木槌 → スプーン → 大きな扇風機 → 大きな磁石 → 回転台
+  function checkEscalationUnlocks() {
+    if (state.stage === 4) return;
+    const rem = state.kernelsInCan.filter(k => !k.rushToMouth).length;
+    const outCount = TOTAL_KERNELS - rem;
+
+    // 1. 素手で叩いた、または4粒以上出た、または段階1に達したら「木槌」がテーブル左に登場！
+    if (!state.unlockedTools.mallet && (state.triedMethods[2] || outCount >= 4 || state.stage >= 1)) {
+      unlockToolWithPop('mallet', 185, 562, '#d88c51');
+    }
+
+    // 2. 木槌を使った、または9粒以上出た、または段階2に達したら「スプーン」が右のコップ脇に登場！
+    if (!state.unlockedTools.spoon && (state.triedMethods[3] || outCount >= 9 || state.stage >= 2)) {
+      unlockToolWithPop('spoon', 735, 558, '#90a4ae');
+    }
+
+    // 3. スプーンを使った、または15粒以上出た、または最後の1粒が逃げ始めたら「大きな扇風機」が左に登場！
+    if (!state.unlockedTools.fan && (state.triedMethods[4] || outCount >= 15 || (rem <= 4 && state.lastKernelEscapes >= 1))) {
+      unlockToolWithPop('fan', 138, 358, '#29b6f6');
+    }
+
+    // 4. 扇風機を使った、または残り3粒以下で逃げられたら「大きな磁石」が缶の真上に登場！
+    if (!state.unlockedTools.magnet && (state.triedMethods[5] || (rem <= 3 && state.lastKernelEscapes >= 2) || (state.stage >= 3 && countTriedMethods() >= 4))) {
+      unlockToolWithPop('magnet', 495, 92, '#ff5252');
+    }
+
+    // 5. 磁石を使った、または最後の1粒に3回以上逃げられたら「回転台」が缶の真下に登場！
+    if (!state.unlockedTools.turntable && (state.triedMethods[6] || (rem === 1 && state.lastKernelEscapes >= 3))) {
+      unlockToolWithPop('turntable', 495, 678, '#ffca28');
+    }
+
+    // 6. ★ 拡充1：残りの粒が最後の1粒だけになったら、缶の周りに「むしめがね」アイコンが登場！
+    const hasOnlyLastLeft = rem === 1 && state.kernelsInCan.some(k => k.isLast && !k.rushToMouth);
+    if (!state.unlockedTools.magnifier && hasOnlyLastLeft && !state.zoomCompleted) {
+      unlockToolWithPop('magnifier', 726, 242, '#26c6da');
+    }
+  }
+
+  function advanceToStage(newStage) {
+    if (newStage <= state.stage || state.stage === 4) return;
+    state.stage = newStage;
+    state.stageTimer = 0;
+    if (newStage === 3) {
+      state.canHomeX = 495;
+      state.canHomeY = 402;
+    }
+    checkEscalationUnlocks();
+  }
+
+  // =========================================================================
+  // 最後の1粒のイタズラ専用リアクション（しがみつき／急ブレーキ＆舌出し）
+  // =========================================================================
+  function triggerLastKernelAntic(k, forceAlternate = true) {
+    state.lastKernelEscapes++;
+    // ★ 指摘1：小さな手で缶のフチにしがみついて踏みとどまる ＆ 飲み口の直前で急ブレーキして舌を出す！
+    if (forceAlternate) {
+      state.lastReactionType = (state.lastKernelEscapes % 2 === 1) ? 'cling' : 'tongue';
+    } else {
+      state.lastReactionType = 'tongue';
+    }
+    state.lastReactionTimer = 1.25;
+
+    Sound.playBrakeAndTaunt(state.lastReactionType === 'tongue');
+    const mouth = getCanMouthWorldPos();
+    spawnSparkles(mouth.x, mouth.y, 12, state.lastReactionType === 'tongue' ? '#ff80ab' : '#ffb74d');
+
+    // リアクション後の缶内での賢い隠れ方も段階的に変化
+    if (state.lastKernelEscapes === 1) {
+      state.lastKernelMode = 'normal';
+    } else if (state.lastKernelEscapes === 2) {
+      state.lastKernelMode = 'rim_hide';
+      state.lastKernelHideSide = -1;
+    } else {
+      state.lastKernelMode = 'bubble_hide';
+      state.lastKernelBubbleR = 32;
+    }
+
+    checkEscalationUnlocks();
+  }
+
+  function scheduleKernelPopOut(k, delaySec, comboIdx) {
+    k.rushToMouth = true;
+
+    const alreadyScheduled = state.platedKernels.length + state.flyingKernels.length + state.drinkPourQueue.length;
+    const slotIdx = Math.min(PLATE_SLOTS.length - 1, alreadyScheduled);
+
+    state.drinkPourQueue.push({
+      kernel: k,
+      isLast: k.isLast,
+      slotIdx,
+      delay: delaySec,
+      combo: comboIdx
+    });
+
+    const minSoup = k.isLast ? 0.08 : 0.17;
+    state.soupLevel = Math.max(minSoup, state.soupLevel - 0.029);
+  }
+
+  function pushCanAfterimage(alphaBoost = 0.28) {
+    state.canAfterimages.push({
+      x: state.canX,
+      y: state.canY,
+      angle: state.canAngle,
+      sx: state.canSquashX,
+      sy: state.canSquashY,
+      scale: state.canScale,
+      alpha: alphaBoost
+    });
+    if (state.canAfterimages.length > 6) {
+      state.canAfterimages.shift();
+    }
+  }
+
+  // =========================================================================
+  // 各アクションの発動
+  // =========================================================================
+  function boostSwirl(amount, holdSec = 1.25) {
+    const mobility = 1.0 + (0.88 - state.soupLevel) * 1.1;
+    state.swirlEnergy = Math.min(1.0, state.swirlEnergy + amount * mobility);
+    state.swirlHoldTimer = Math.max(state.swirlHoldTimer, holdSec);
+    state.timeSinceShake = 0;
+    state.hasShakenOnce = true;
+  }
+
+  function triggerDrink() {
+    if (state.drinkAnim > 0 || state.stage === 4) return;
+    state.idleTimer = 0;
+    state.drinkAnim = 1.38;
+    state.pourStreamAlpha = 1.0;
+    state.sloshVel += 5.2; // 傾けた勢いでスープ液面が大きく波打つ！
+    recordMethod(1); // 1: のむ
+    Sound.playDrink();
+
+    const activeKernels = state.kernelsInCan.filter(k => !k.rushToMouth);
+    const normalKernels = activeKernels.filter(k => !k.isLast);
+    const lastKernel = activeKernels.find(k => k.isLast);
+
+    // 残り1粒（最後の1粒だけ）との一騎打ち！
+    if (normalKernels.length === 0 && lastKernel) {
+      if (state.readyForFinalPop) {
+        // 回転台で目を回したあと：ついに最後の1粒が飛び出してお皿の頂点へ！
+        scheduleKernelPopOut(lastKernel, 0.26, 0);
+      } else {
+        // 飲み口直前で急ブレーキ＆舌出し、または小さな手でフチにしがみつき！
+        triggerLastKernelAntic(lastKernel, true);
+      }
+      return;
+    }
+
+    // 残り1粒になるまでは、振って「のむ」を押せば確実に粒がお皿へ出る！
+    const wasShakenOrFloating =
+      state.swirlEnergy > 0.03 ||
+      state.timeSinceShake < 7.0 ||
+      normalKernels.some(k => k.ly < 0.42);
+
+    if (!wasShakenOrFloating) {
+      normalKernels.forEach(k => {
+        k.ly = Math.max(0.22, k.ly - 0.16);
+      });
+      state.idleTimer = 4.2;
+      return;
+    }
+
+    const sortedNormals = [...normalKernels].sort((a, b) => a.ly - b.ly);
+
+    const highAtMouthCount = sortedNormals.filter(k => k.ly < -0.15).length;
+    if (highAtMouthCount >= 9 && state.swirlEnergy > 0.65) {
+      state.jamFlash = 0.7;
+      Sound.playJam();
+    }
+
+    const ejectCount = Math.min(5, sortedNormals.length);
+    for (let i = 0; i < ejectCount; i++) {
+      scheduleKernelPopOut(sortedNormals[i], 0.22 + i * 0.11, i);
+    }
+
+    state.soupLevel = Math.max(0.17, state.soupLevel - 0.014);
+
+    // ★ 指摘1：「のむ」で他の粒が飛び出すとき、最後の1粒だけが小さな手でフチにしがみつく／急ブレーキして舌を出す！
+    if (lastKernel && (wasShakenOrFloating || ejectCount === sortedNormals.length)) {
+      triggerLastKernelAntic(lastKernel, true);
+    }
+  }
+
+  // =========================================================================
+  // ★ 拡充3：手段を使うたびに缶の痕跡＆最後の1粒の対抗コスプレが1つずつ蓄積！
+  // =========================================================================
+  function hasCosplay(id) {
+    return state.kernelCosplay.some(c => c.id === id);
+  }
+
+  function getCosplayPop(id) {
+    const item = state.kernelCosplay.find(c => c.id === id);
+    return item ? item.pop : 1;
+  }
+
+  function accumulateCanTraceAndCosplay(preferredIdx) {
+    // 1. 缶の痕跡（最大8か所：へこみ・擦り傷・ばんそうこうが1つずつ溜まる）
+    let traceId = -1;
+    if (!state.canTraces.some(t => t.id === preferredIdx)) {
+      traceId = preferredIdx;
+    } else {
+      for (let i = 0; i < 8; i++) {
+        if (!state.canTraces.some(t => t.id === i)) {
+          traceId = i;
+          break;
+        }
+      }
+    }
+    if (traceId !== -1) {
+      state.canTraces.push({ id: traceId, pop: 1.55 });
+    }
+
+    // 2. 最後の1粒の対抗コスプレ（0:ヘルメット, 1:ミニ盾, 2:ゴーグル, 3:ミニマント, 4:吸盤ブーツ, 5:ミニ剣）
+    let cosId = -1;
+    if (preferredIdx >= 0 && preferredIdx < 6 && !hasCosplay(preferredIdx)) {
+      cosId = preferredIdx;
+    } else {
+      for (let i = 0; i < 6; i++) {
+        if (!hasCosplay(i)) {
+          cosId = i;
+          break;
+        }
+      }
+    }
+    if (cosId !== -1) {
+      state.kernelCosplay.push({ id: cosId, pop: 1.65 });
+      Sound.playCosplayEquip();
+      const lk = state.kernelsInCan.find(k => k.isLast);
+      if (lk) {
+        const { w, h } = getCanDimensions();
+        spawnSparkles(
+          state.canX + lk.lx * (w * 0.28),
+          state.canY + lk.ly * (h * 0.25),
+          10,
+          '#80deea'
+        );
+      }
+    }
+  }
+
+  // =========================================================================
+  // ★ 拡充1：むしめがねタップで缶の断面窓を画面いっぱいにズームイン対決！
+  // =========================================================================
+  function triggerMagnifierZoom() {
+    if (state.stage === 4 || !state.unlockedTools.magnifier || state.zoomCompleted) return;
+    if (state.zoomMode !== 'none') return;
+    state.idleTimer = 0;
+    state.draggingCan = false;
+    state.dragPointerId = null;
+    state.zoomMode = 'opening';
+    state.zoomIdleTimer = 0;
+    state.zoomDragging = false;
+    state.zoomPointerId = null;
+    state.zoomKernel.x = 585;
+    state.zoomKernel.y = 455;
+    state.zoomKernel.vx = 0;
+    state.zoomKernel.vy = 0;
+    state.zoomKernel.wiggle = 0;
+    state.zoomKernel.pauseTimer = 0;
+    state.zoomKernel.fleeTimer = 0;
+    state.zoomKernel.slideTimer = 0;
+    state.zoomKernel.rot = 0;
+    Sound.playZoomOpen(false);
+    spawnSparkles(726, 242, 16, '#4dd0e1');
+  }
+
+  // =========================================================================
+  // ★ 拡充2：お皿に5粒溜まるごとの青い小鳥応援＆仲間追加・お皿タップ一斉ジャンプ
+  // =========================================================================
+  const BG_FRIEND_SLOTS = [
+    { type: 'squirrel', x: 912, y: 472, scale: 1.0,  flip: -1, color: '#d98a4e' }, // 5粒：右丘のリス
+    { type: 'bird',     x: 702, y: 381, scale: 1.0,  flip: 1,  color: '#ffd54f' }, // 10粒：ベンチ左の黄色い小鳥
+    { type: 'squirrel', x: 246, y: 492, scale: 0.96, flip: 1,  color: '#c97b42' }, // 15粒：左木陰のリス
+    { type: 'bird',     x: 778, y: 381, scale: 1.0,  flip: 1,  color: '#ff9e80' }  // 20粒：ベンチ中央のももいろ小鳥
+  ];
+
+  function spawnBirdNote(x, y, color = '#4fc3f7') {
+    state.birdNotes.push({
+      x,
+      y,
+      vx: (Math.random() - 0.5) * 45,
+      vy: -55 - Math.random() * 35,
+      life: 0.95,
+      maxLife: 0.95,
+      color,
+      scale: 0.85 + Math.random() * 0.35
+    });
+  }
+
+  function checkBirdCheerMilestone() {
+    if (state.stage === 4) return;
+    const count = state.platedKernels.length;
+    const targetLevel = Math.min(4, Math.floor(count / 5));
+    while (state.birdMilestoneLevel < targetLevel) {
+      const m = state.birdMilestoneLevel;
+      state.birdMilestoneLevel++;
+
+      // 1. ベンチの青い小鳥がお皿のフチまで飛んできて応援！
+      const plate = getPlatePos();
+      const bb = state.blueBird;
+      bb.sx = bb.x;
+      bb.sy = bb.y;
+      bb.tx = plate.x - 126;
+      bb.ty = plate.y - 18;
+      bb.flightT = 0;
+      bb.flightDur = 0.72;
+      bb.phase = 'to_plate';
+      bb.cheerTimer = (state.birdMilestoneLevel >= 4) ? 999 : 4.2;
+      bb.facing = 1;
+      Sound.playBirdChirp(state.birdMilestoneLevel);
+      spawnSparkles(bb.sx, bb.sy - 8, 10, '#81d4fa');
+
+      // 2. 背景に仲間の鳥やリスが1匹ずつ増える！
+      if (m < BG_FRIEND_SLOTS.length) {
+        const slot = BG_FRIEND_SLOTS[m];
+        state.bgFriends.push({
+          ...slot,
+          appear: 0.05,
+          hopPhase: Math.random() * Math.PI * 2
+        });
+        spawnSparkles(slot.x, slot.y - 12, 14, slot.type === 'bird' ? slot.color : '#ffb74d');
+      }
+    }
+  }
+
+  function triggerAllBirdsJumpAndSparkle() {
+    state.critterCheerJump = 0.82;
+    Sound.playBirdChorus();
+
+    const plate = getPlatePos();
+    spawnSparkles(plate.x, plate.y - 68, 16, '#ffe066');
+
+    // 青い小鳥の現在位置でキラキラ＆音符
+    if (state.stage === 4 && state.finaleFlock.length > 0) {
+      state.finaleFlock.forEach(fb => {
+        spawnSparkles(fb.x, fb.y, 10, '#fff176');
+        spawnBirdNote(fb.x, fb.y - 14, fb.color);
+      });
+    } else {
+      spawnSparkles(state.blueBird.x, state.blueBird.y - 10, 12, '#81d4fa');
+      spawnBirdNote(state.blueBird.x, state.blueBird.y - 18, '#29b6f6');
+    }
+
+    // 背景の仲間の小鳥・リスたちも一斉に跳ねてキラキラ！
+    state.bgFriends.forEach(fr => {
+      if (state.stage === 4 && fr.type === 'bird') return;
+      spawnSparkles(fr.x, fr.y - 12, 10, '#ffe082');
+      if (fr.type === 'bird') {
+        spawnBirdNote(fr.x, fr.y - 18, fr.color);
+      }
+    });
+  }
+
+  // 手段2：素手でパンパン叩く！
+  function triggerHandSlap() {
+    if (state.stage === 4 || !state.unlockedTools.hand) return;
+    state.idleTimer = 0;
+    state.handSlapAnim = 0.55;
+    recordMethod(2);
+    Sound.playHandSlap();
+    accumulateCanTraceAndCosplay(0);
+
+    // 缶が横にぷるんと弾かれて伸縮＆残像が出る
+    state.canVx += 380;
+    state.canVy -= 160;
+    state.canSquashX = 0.84;
+    state.canSquashY = 1.18;
+    state.sloshVel -= 6.5;
+    pushCanAfterimage(0.32);
+
+    const { w } = getCanDimensions();
+    spawnSparkles(state.canX - w * 0.48, state.canY + 30, 10, '#ffab91');
+
+    boostSwirl(0.72, 1.35);
+    state.kernelsInCan.forEach(k => {
+      if (!k.rushToMouth) {
+        k.ly = Math.min(k.ly, k.targetPeakLy + 0.22);
+      }
+    });
+  }
+
+  // 手段3：木槌でポコッと豪快に叩く！
+  function triggerMalletBonk() {
+    if (state.stage === 4 || !state.unlockedTools.mallet) return;
+    state.idleTimer = 0;
+    state.malletAnim = 0.65;
+    state.tableHitBounce = 0.45;
+    recordMethod(3);
+    Sound.playMalletBonk();
+    accumulateCanTraceAndCosplay(1);
+
+    // 缶が大きく傾いてビヨーンと伸縮＆残像が出る！
+    state.canVx += 540;
+    state.canVy -= 260;
+    state.canAngle = 0.36;
+    state.canSquashX = 0.78;
+    state.canSquashY = 1.24;
+    state.sloshVel += 9.5;
+    pushCanAfterimage(0.36);
+
+    const { w } = getCanDimensions();
+    spawnSparkles(state.canX - w * 0.5, state.canY - 10, 14, '#ffd54f');
+
+    boostSwirl(0.98, 1.6);
+    state.kernelsInCan.forEach(k => {
+      if (!k.rushToMouth) {
+        k.ly = Math.min(k.ly, k.targetPeakLy + 0.08);
+      }
+    });
+  }
+
+  // 手段4：長いスプーンでぐるぐるかき混ぜる！
+  function triggerSpoonStir() {
+    if (state.stage === 4 || !state.unlockedTools.spoon) return;
+    state.idleTimer = 0;
+    state.spoonTimer = 2.0;
+    recordMethod(4);
+    Sound.playStir();
+    accumulateCanTraceAndCosplay(2);
+    state.swirlDir = 1;
+    state.sloshVel += 5.0;
+    boostSwirl(1.0, 2.2);
+  }
+
+  // 手段5：大きな扇風機で強風を送る！
+  function triggerFan() {
+    if (state.stage === 4 || !state.unlockedTools.fan) return;
+    state.idleTimer = 0;
+    state.fanTimer = 1.9;
+    recordMethod(5);
+    Sound.playFan();
+    accumulateCanTraceAndCosplay(3);
+    state.canVx += 260;
+    state.sloshVel += 7.5;
+    boostSwirl(1.0, 2.0);
+
+    const normals = state.kernelsInCan.filter(k => !k.isLast && !k.rushToMouth);
+    normals.slice(0, 4).forEach((nk, idx) => {
+      scheduleKernelPopOut(nk, 0.16 + idx * 0.1, idx);
+    });
+
+    const lk = state.kernelsInCan.find(k => k.isLast);
+    if (lk && !state.readyForFinalPop) {
+      lk.lx = 0.05;
+      lk.ly = -0.30;
+      state.lastKernelMode = 'bubble_hide';
+      state.lastKernelBubbleR = 32;
+      Sound.playBrakeAndTaunt(false);
+    }
+    checkEscalationUnlocks();
+  }
+
+  // 手段6：大きな磁石で金属缶をビビビッと震わせる！
+  function triggerMagnet() {
+    if (state.stage === 4 || !state.unlockedTools.magnet) return;
+    state.idleTimer = 0;
+    state.magnetTimer = 1.7;
+    recordMethod(6);
+    Sound.playMagnet();
+    accumulateCanTraceAndCosplay(4);
+    state.canVy -= 220;
+    state.sloshVel -= 6.0;
+    boostSwirl(0.88, 1.8);
+
+    const normals = state.kernelsInCan.filter(k => !k.isLast && !k.rushToMouth);
+    normals.forEach((nk, idx) => {
+      scheduleKernelPopOut(nk, 0.15 + idx * 0.1, idx);
+    });
+
+    const lk = state.kernelsInCan.find(k => k.isLast);
+    if (lk) {
+      const { w, h } = getCanDimensions();
+      spawnSparkles(state.canX + lk.lx * w * 0.28, state.canY + lk.ly * h * 0.28, 16, '#ffffff');
+      state.lastKernelBubbleR = 0;
+      if (!state.readyForFinalPop) {
+        state.lastKernelMode = 'normal';
+      }
+    }
+    checkEscalationUnlocks();
+  }
+
+  // 手段7：回転台で缶ごとぐるぐる回して最後の1粒の目を回す！
+  function triggerTurntable() {
+    if (state.stage === 4 || !state.unlockedTools.turntable) return;
+    state.idleTimer = 0;
+    state.turntableTimer = 2.2;
+    recordMethod(7);
+    Sound.playTurntable();
+    accumulateCanTraceAndCosplay(5);
+    boostSwirl(1.0, 2.5);
+
+    const normals = state.kernelsInCan.filter(k => !k.isLast && !k.rushToMouth);
+    normals.forEach((nk, idx) => {
+      scheduleKernelPopOut(nk, 0.12 + idx * 0.09, idx);
+    });
+
+    // 最後の1粒がついに「＠＠」と目を回して観念！
+    state.readyForFinalPop = true;
+    state.lastReactionTimer = 0;
+    state.lastKernelMode = 'dizzy';
+    state.lastKernelBubbleR = 0;
+  }
+
+  // =========================================================================
+  // 入力イベント（タップ＆ドラッグのみ）
+  // =========================================================================
+  function hitCircle(pt, c) {
+    if (!c) return false;
+    const dx = pt.x - c.x;
+    const dy = pt.y - c.y;
+    return dx * dx + dy * dy <= c.r * c.r;
+  }
+
+  canvas.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    Sound.init();
+    const pt = toWorld(e.clientX, e.clientY);
+    state.idleTimer = 0;
+
+    // 1. 音オンオフボタン
+    if (hitCircle(pt, getSoundButton())) {
+      Sound.muted = !Sound.muted;
+      return;
+    }
+
+    // ★ 拡充1：ズームイン対決中のタップ＆ドラッグ操作
+    if (state.zoomMode !== 'none') {
+      state.zoomIdleTimer = 0;
+      if (state.zoomMode === 'open' && hitCircle(pt, getZoomCloseButton())) {
+        state.zoomMode = 'closing';
+        state.zoomDragging = false;
+        Sound.playZoomOpen(true);
+        return;
+      }
+      if (state.zoomMode === 'open') {
+        state.zoomDragging = true;
+        state.zoomPointerId = e.pointerId;
+        state.zoomFingerX = pt.x;
+        state.zoomFingerY = pt.y;
+        state.zoomPrevFingerX = pt.x;
+        state.zoomPrevFingerY = pt.y;
+        state.zoomFingerAlpha = 1.0;
+
+        const zk = state.zoomKernel;
+        const d = Math.hypot(zk.x - pt.x, zk.y - pt.y);
+        if (d < 135) {
+          zk.tickle = Math.min(1, zk.tickle + 0.08);
+          zk.wiggle = 1.0;
+          zk.blush = Math.min(1, zk.blush + 0.18);
+          Sound.playTickleGiggle(zk.tickle);
+          spawnSparkles(zk.x, zk.y - 25, 6, '#ff80ab');
+        }
+        if (canvas.setPointerCapture) {
+          try { canvas.setPointerCapture(e.pointerId); } catch (_) {}
+        }
+      }
+      return;
+    }
+
+    // ご褒美画面のとき
+    if (state.stage === 4) {
+      if (hitCircle(pt, getReplayButton())) {
+        resetGame();
+        return;
+      }
+      const plate = getPlatePos();
+      if (Math.hypot(pt.x - plate.x, pt.y - (plate.y - 35)) < 220) {
+        state.plateWaveTimer = 0.95;
+        Sound.playPop(Math.floor(Math.random() * 7));
+        spawnSparkles(plate.x + (Math.random() - 0.5) * 110, plate.y - 55, 12, '#ffe066');
+        triggerAllBirdsJumpAndSparkle();
+        return;
+      }
+    }
+
+    // ★ 拡充1：むしめがねアイコンのタップ判定
+    if (hitCircle(pt, getMagnifierPropCircle())) {
+      triggerMagnifierZoom();
+      return;
+    }
+
+    // 2. 大きな「のむ」ボタン
+    if (state.stage < 4 && hitCircle(pt, getDrinkButton())) {
+      triggerDrink();
+      return;
+    }
+
+    // 3. 缶の周りに積み上がったエスカレート手段たちのタップ判定
+    if (hitCircle(pt, getFanPropCircle())) {
+      triggerFan();
+      return;
+    }
+    if (hitCircle(pt, getMagnetPropCircle())) {
+      triggerMagnet();
+      return;
+    }
+    if (hitCircle(pt, getTurntablePropCircle())) {
+      triggerTurntable();
+      return;
+    }
+    if (hitCircle(pt, getSpoonPropCircle())) {
+      triggerSpoonStir();
+      return;
+    }
+    if (hitCircle(pt, getMalletPropCircle())) {
+      triggerMalletBonk();
+      return;
+    }
+    if (hitCircle(pt, getHandPropCircle())) {
+      triggerHandSlap();
+      return;
+    }
+
+    // 4. お皿の山をタップするとぷるんとウェーブして小鳥たちが一斉に跳ねてキラキラが舞う！
+    const plate = getPlatePos();
+    if (state.platedKernels.length > 0 && Math.hypot(pt.x - plate.x, pt.y - (plate.y - 36)) < 165) {
+      state.plateWaveTimer = 0.65;
+      Sound.playPop(state.platedKernels.length);
+      triggerAllBirdsJumpAndSparkle();
+      return;
+    }
+
+    // 5. 缶を掴んでドラッグ開始
+    const { w, h } = getCanDimensions();
+    if (
+      state.stage < 4 &&
+      Math.abs(pt.x - state.canX) < w * 0.85 &&
+      Math.abs(pt.y - state.canY) < h * 0.75
+    ) {
+      state.draggingCan = true;
+      state.dragPointerId = e.pointerId;
+      state.dragOffX = state.canX - pt.x;
+      state.dragOffY = state.canY - pt.y;
+      state.prevCanX = state.canX;
+      state.prevCanY = state.canY;
+      state.canSquashX = 1.09;
+      state.canSquashY = 0.92;
+      boostSwirl(0.18, 0.8);
+      if (canvas.setPointerCapture) {
+        try { canvas.setPointerCapture(e.pointerId); } catch (_) {}
+      }
+    }
+  }, { passive: false });
+
+  window.addEventListener('pointermove', (e) => {
+    // ★ 拡充1：ズームイン対決中のドラッグ追跡＆こすり判定
+    if (state.zoomMode !== 'none') {
+      if (!state.zoomDragging || e.pointerId !== state.zoomPointerId) return;
+      if (e.cancelable) e.preventDefault();
+      state.idleTimer = 0;
+      state.zoomIdleTimer = 0;
+      const pt = toWorld(e.clientX, e.clientY);
+      const stepDist = Math.hypot(pt.x - state.zoomFingerX, pt.y - state.zoomFingerY);
+      state.zoomPrevFingerX = state.zoomFingerX;
+      state.zoomPrevFingerY = state.zoomFingerY;
+      state.zoomFingerX = pt.x;
+      state.zoomFingerY = pt.y;
+      state.zoomFingerAlpha = 1.0;
+
+      if (state.zoomMode === 'open' && stepDist > 0.3) {
+        const zk = state.zoomKernel;
+        const d = Math.hypot(zk.x - pt.x, zk.y - pt.y);
+        if (Math.random() < 0.35) {
+          spawnSparkles(pt.x, pt.y, 1, '#fff59d');
+        }
+        // 指で追いかけてこすり続けると笑ってゲージが溜まる！
+        if (d < 145) {
+          const gain = Math.min(0.075, stepDist * 0.0028 + 0.004);
+          zk.tickle = Math.min(1, zk.tickle + gain);
+          zk.wiggle = 1.0;
+          zk.blush = Math.min(1, zk.blush + 0.09);
+          Sound.playTickleGiggle(zk.tickle);
+          if (Math.random() < 0.55) {
+            spawnSparkles(
+              zk.x + (Math.random() - 0.5) * 85,
+              zk.y + (Math.random() - 0.5) * 75,
+              2,
+              Math.random() < 0.5 ? '#ff80ab' : '#ffe066'
+            );
+          }
+          if (zk.tickle >= 1.0) {
+            state.zoomMode = 'sliding';
+            zk.slideTimer = 0;
+            zk.startX = zk.x;
+            zk.startY = zk.y;
+            Sound.playLaughAndSlide();
+            spawnSparkles(zk.x, zk.y, 24, '#ffd54f');
+            spawnSparkles(zk.x, zk.y, 16, '#ff80ab');
+          }
+        }
+      }
+      return;
+    }
+
+    if (!state.draggingCan || e.pointerId !== state.dragPointerId) return;
+    if (e.cancelable) e.preventDefault();
+    state.idleTimer = 0;
+
+    const pt = toWorld(e.clientX, e.clientY);
+    const maxR = state.stage === 3 ? 165 : 225;
+    let tx = pt.x + state.dragOffX;
+    let ty = pt.y + state.dragOffY;
+
+    const dxHome = tx - state.canHomeX;
+    const dyHome = ty - state.canHomeY;
+    const dist = Math.hypot(dxHome, dyHome);
+    if (dist > maxR) {
+      tx = state.canHomeX + (dxHome / dist) * maxR;
+      ty = state.canHomeY + (dyHome / dist) * maxR;
+    }
+
+    const stepDx = tx - state.canX;
+    const stepDy = ty - state.canY;
+    const stepDist = Math.hypot(stepDx, stepDy);
+
+    if (stepDist > 0.05) {
+      boostSwirl(stepDist / 30, 1.35);
+
+      if (Math.abs(stepDx) > 1.0) {
+        state.swirlDir = stepDx > 0 ? 1 : -1;
+      }
+      state.shakeRingAlpha = Math.min(1.0, state.shakeRingAlpha + stepDist * 0.04);
+
+      // ★ 指摘2：ドラッグの方向と速さに応じて縦横の伸縮（最大±24%！）がダイナミックに出る！
+      const stretch = Math.min(0.24, stepDist * 0.0085);
+      if (Math.abs(stepDy) > Math.abs(stepDx)) {
+        state.canSquashY = 1.0 + stretch;
+        state.canSquashX = 1.0 - stretch * 0.68;
+      } else {
+        state.canSquashX = 1.0 + stretch;
+        state.canSquashY = 1.0 - stretch * 0.68;
+      }
+
+      // スープ液面の波打ち加速度を加算
+      state.sloshVel += (-stepDx * 0.36 + stepDy * 0.12 * state.swirlDir);
+
+      // 速く振ると気持ちいい残像が連続して出る！
+      state.afterimageSpawnAcc += stepDist;
+      if (state.afterimageSpawnAcc > 16) {
+        state.afterimageSpawnAcc = 0;
+        pushCanAfterimage(Math.min(0.38, 0.14 + stepDist * 0.006));
+      }
+
+      if (stepDist > 1.5) {
+        Sound.playShake(Math.min(1, stepDist / 20));
+      }
+
+      if (state.swirlEnergy > 0.22) {
+        recordMethod(0); // 0: 振る
+      }
+    }
+
+    // テーブル面にゴンとぶつけても弾む手応え
+    const tableTopY = 528;
+    if (ty > tableTopY && stepDy > 10) {
+      ty = tableTopY;
+      state.canSquashX = 1.22;
+      state.canSquashY = 0.80;
+      state.tableHitBounce = 0.35;
+      state.sloshVel += (Math.random() > 0.5 ? 8 : -8);
+      Sound.playHandSlap();
+      boostSwirl(0.55, 1.3);
+    }
+
+    state.canX = tx;
+    state.canY = ty;
+  }, { passive: false });
+
+  function endDrag(e) {
+    if (state.draggingCan && e.pointerId === state.dragPointerId) {
+      state.draggingCan = false;
+      state.dragPointerId = null;
+    }
+    if (state.zoomDragging && e.pointerId === state.zoomPointerId) {
+      state.zoomDragging = false;
+      state.zoomPointerId = null;
+    }
+  }
+  window.addEventListener('pointerup', endDrag);
+  window.addEventListener('pointercancel', endDrag);
+
+  // =========================================================================
+  // 段階進行とフィナーレ移行
+  // =========================================================================
+  function updateStageProgression(dt) {
+    if (state.stage === 4) {
+      state.finaleTimer += dt;
+      return;
+    }
+
+    state.stageTimer += dt;
+    const rem = state.kernelsInCan.filter(k => !k.rushToMouth).length;
+
+    let targetStage = state.stage;
+    if (rem <= 3 || (state.stage === 2 && state.stageTimer > 15)) {
+      targetStage = Math.max(targetStage, 3);
+    } else if (rem <= 12 || (state.stage === 1 && state.stageTimer > 13)) {
+      targetStage = Math.max(targetStage, 2);
+    } else if (rem <= 19 || (state.stage === 0 && state.stageTimer > 11)) {
+      targetStage = Math.max(targetStage, 1);
+    }
+
+    if (targetStage > state.stage) {
+      advanceToStage(targetStage);
+    }
+    checkEscalationUnlocks();
+
+    // 同じ穏やかな場所のまま、時間帯の明るい空色だけが少しずつ移ろう
+    const subtleDrift = Math.min(0.32, state.stageTimer * 0.015);
+    const goalBlend = state.stage < 3 ? Math.min(2.85, state.stage + subtleDrift) : 3.0;
+    state.stageBlend += (goalBlend - state.stageBlend) * Math.min(1, dt * 2.0);
+
+    // 段階3では缶を1.24倍にズームして最後の1粒との対決をクローズアップしつつ、周囲の全道具も見やすく維持！
+    const goalScale = state.stage === 3 ? 1.24 : 1.0;
+    state.canScale += (goalScale - state.canScale) * Math.min(1, dt * 3.0);
+
+    // 登場した手段アイコンのバネポップ拡大アニメーション
+    Object.keys(state.toolAppearScale).forEach(k => {
+      if (state.unlockedTools[k] && state.toolAppearScale[k] < 1) {
+        state.toolAppearScale[k] = Math.min(1, state.toolAppearScale[k] + dt * 4.2);
+      }
+    });
+  }
+
+  function enterFinale() {
+    state.stage = 4;
+    state.finaleTimer = 0;
+    state.canScale = 1.0;
+    state.canHomeX = 330;
+    state.canHomeY = 455;
+    Sound.playFinale();
+
+    const plate = getPlatePos();
+    spawnSparkles(plate.x, plate.y - 65, 42, '#ffd54f');
+    spawnSparkles(plate.x, plate.y - 65, 28, '#ff8a65');
+
+    // ★ 拡充2フィナーレ連鎖①：最後の1粒がてっぺんに着地した瞬間、全24粒が一斉にジャンプ！
+    state.allKernelsJumpTimer = 1.65;
+    state.platedKernels.forEach(pk => {
+      pk.bounce = 1.0;
+    });
+
+    // ★ 拡充2フィナーレ連鎖②：青い小鳥と仲間の小鳥たちが紙吹雪と一緒に一斉に大空へ飛び立つ！
+    Sound.playBirdChorus();
+    state.critterCheerJump = 1.2;
+    state.finaleFlock = [];
+    const flockSeeds = [
+      { x: state.blueBird.x, y: state.blueBird.y, color: '#64b5f6', headCol: '#42a5f5', scale: 1.15, phaseOff: 0 }
+    ];
+    state.bgFriends.forEach((fr, idx) => {
+      if (fr.type === 'bird') {
+        flockSeeds.push({
+          x: fr.x,
+          y: fr.y,
+          color: fr.color,
+          headCol: fr.color,
+          scale: 1.05,
+          phaseOff: (idx + 1) * 1.4
+        });
+      }
+    });
+    // まだ仲間鳥が少ない場合でも華やかに小鳥たちが飛び立つよう仲間が合流！
+    while (flockSeeds.length < 3) {
+      const extraCols = ['#ffd54f', '#ff9e80'];
+      const c = extraCols[(flockSeeds.length - 1) % extraCols.length];
+      flockSeeds.push({
+        x: 705 + flockSeeds.length * 45,
+        y: 381,
+        color: c,
+        headCol: c,
+        scale: 1.0,
+        phaseOff: flockSeeds.length * 1.5
+      });
+    }
+    flockSeeds.forEach((fs, idx) => {
+      state.finaleFlock.push({
+        x: fs.x,
+        y: fs.y,
+        sx: fs.x,
+        sy: fs.y,
+        color: fs.color,
+        headCol: fs.headCol,
+        scale: fs.scale,
+        t: 0,
+        orbitIdx: idx,
+        phaseOff: fs.phaseOff,
+        wingPhase: idx * 1.1,
+        facing: -1
+      });
+      spawnSparkles(fs.x, fs.y, 12, '#81d4fa');
+    });
+    state.blueBird.phase = 'finale_fly';
+
+    // ★ 拡充2フィナーレ連鎖③：お皿の周りから噴き上がり空一面を舞うカラフル紙吹雪！
+    const confettiColors = ['#ff6b8b', '#4fc3f7', '#ffd54f', '#81c784', '#ba68c8', '#ff8a65', '#4dd0e1'];
+    state.confetti = [];
+    for (let i = 0; i < 96; i++) {
+      const fromPlate = i < 54;
+      const ang = -Math.PI * 0.5 + (Math.random() - 0.5) * 1.35;
+      const spd = 280 + Math.random() * 380;
+      state.confetti.push({
+        x: fromPlate ? (plate.x + (Math.random() - 0.5) * 150) : (Math.random() * BASE_W),
+        y: fromPlate ? (plate.y - 45) : (-20 - Math.random() * 340),
+        vx: fromPlate ? (Math.cos(ang) * spd) : ((Math.random() - 0.5) * 110),
+        vy: fromPlate ? (Math.sin(ang) * spd) : (95 + Math.random() * 145),
+        w: 11 + Math.random() * 9,
+        h: 6 + Math.random() * 6,
+        rot: Math.random() * Math.PI * 2,
+        vrot: (Math.random() - 0.5) * 7,
+        flip: Math.random() * Math.PI * 2,
+        vflip: 5 + Math.random() * 7,
+        sway: Math.random() * Math.PI * 2,
+        color: confettiColors[i % confettiColors.length]
+      });
+    }
+
+    // ご褒美はくっきりしたお星さまキラキラ（意味のない浮遊楕円は出さない）
+    const colors = ['#ffd54f', '#ff8a65', '#4fc3f7', '#aed581', '#f48fb1', '#fff176'];
+    for (let i = 0; i < 64; i++) {
+      state.celebrationStars.push({
+        x: Math.random() * BASE_W,
+        y: -20 - Math.random() * 380,
+        vx: (Math.random() - 0.5) * 90,
+        vy: 85 + Math.random() * 130,
+        rot: Math.random() * Math.PI * 2,
+        vrot: (Math.random() - 0.5) * 5,
+        size: 10 + Math.random() * 9,
+        color: colors[i % colors.length]
+      });
+    }
+  }
+
+  // =========================================================================
+  // メイン物理更新（傾き・残像・スロッシング液面・渦巻き上昇・ゆっくり沈降）
+  // =========================================================================
+  function updatePhysics(dt) {
+    state.time += dt;
+    state.timeSinceShake += dt;
+    if (!state.draggingCan && state.drinkAnim <= 0) {
+      state.idleTimer += dt;
+    }
+
+    updateStageProgression(dt);
+
+    state.soupDisplayLevel += (state.soupLevel - state.soupDisplayLevel) * Math.min(1, dt * 5.0);
+
+    // 各種タイマー減衰
+    if (state.jamFlash > 0) state.jamFlash = Math.max(0, state.jamFlash - dt);
+    if (state.handSlapAnim > 0) state.handSlapAnim = Math.max(0, state.handSlapAnim - dt);
+    if (state.malletAnim > 0) state.malletAnim = Math.max(0, state.malletAnim - dt);
+    if (state.tableHitBounce > 0) state.tableHitBounce = Math.max(0, state.tableHitBounce - dt);
+    if (state.plateWaveTimer > 0) state.plateWaveTimer = Math.max(0, state.plateWaveTimer - dt);
+    if (state.plateGlowAlpha > 0) state.plateGlowAlpha = Math.max(0, state.plateGlowAlpha - dt * 1.6);
+    if (state.pourStreamAlpha > 0) state.pourStreamAlpha = Math.max(0, state.pourStreamAlpha - dt * 0.95);
+    if (state.lastReactionTimer > 0) state.lastReactionTimer = Math.max(0, state.lastReactionTimer - dt);
+    if (state.shakeRingAlpha > 0) state.shakeRingAlpha = Math.max(0, state.shakeRingAlpha - dt * 2.8);
+
+    // 残像フェードアウト
+    for (let i = state.canAfterimages.length - 1; i >= 0; i--) {
+      state.canAfterimages[i].alpha -= dt * 1.85;
+      if (state.canAfterimages[i].alpha <= 0) {
+        state.canAfterimages.splice(i, 1);
+      }
+    }
+
+    // 伸縮のバネ復帰
+    state.canSquashX += (1.0 - state.canSquashX) * Math.min(1, dt * 13);
+    state.canSquashY += (1.0 - state.canSquashY) * Math.min(1, dt * 13);
+
+    if (state.spoonTimer > 0) {
+      state.spoonTimer = Math.max(0, state.spoonTimer - dt);
+      state.swirlEnergy = Math.max(state.swirlEnergy, 0.96);
+      state.swirlHoldTimer = Math.max(state.swirlHoldTimer, 0.9);
+      state.timeSinceShake = 0;
+    }
+    if (state.fanTimer > 0) {
+      state.fanTimer = Math.max(0, state.fanTimer - dt);
+      state.swirlEnergy = Math.max(state.swirlEnergy, 0.96);
+      state.swirlHoldTimer = Math.max(state.swirlHoldTimer, 0.9);
+    }
+    if (state.magnetTimer > 0) {
+      state.magnetTimer = Math.max(0, state.magnetTimer - dt);
+      if (Math.random() < 0.4) pushCanAfterimage(0.2);
+    }
+    if (state.turntableTimer > 0) {
+      state.turntableTimer = Math.max(0, state.turntableTimer - dt);
+      state.turntableSpin += dt * 18;
+      state.swirlEnergy = 1.0;
+      state.swirlHoldTimer = Math.max(state.swirlHoldTimer, 1.2);
+    }
+
+    // ★ 指摘2：ドラッグの方向と速さに応じて缶自体が大きくダイナミックに傾く！
+    const prevAngle = state.canAngle;
+    if (state.draggingCan) {
+      const vx = (state.canX - state.prevCanX) / Math.max(dt, 0.008);
+      const vy = (state.canY - state.prevCanY) / Math.max(dt, 0.008);
+      state.canVx = vx;
+      state.canVy = vy;
+      state.prevCanX = state.canX;
+      state.prevCanY = state.canY;
+
+      // 左右の速さ＋上下の振り上げ下げを組み合わせて最大±0.85rad（約48度！）まで豪快に傾く！
+      const tiltFromVx = vx * 0.00085;
+      const tiltFromVy = (vy * 0.00032) * (state.canX >= state.canHomeX ? 1 : -1);
+      state.canTargetAngle = Math.max(-0.85, Math.min(0.85, tiltFromVx + tiltFromVy));
+    } else {
+      let goalX = state.canHomeX;
+      let goalY = state.canHomeY;
+
+      const showShakeGuide = (!state.hasShakenOnce || state.idleTimer > 4.0) && state.stage < 4 && state.swirlEnergy < 0.12;
+      if (showShakeGuide) {
+        const cycle = state.time * 5.5;
+        const burst = Math.max(0, Math.sin(state.time * 1.8));
+        goalX += Math.sin(cycle) * 15 * burst;
+        goalY += Math.cos(cycle * 2) * 12 * burst;
+        state.canTargetAngle = Math.sin(cycle) * 0.18 * burst;
+      } else {
+        state.canTargetAngle = 0;
+      }
+
+      const springX = (goalX - state.canX) * 12;
+      const springY = (goalY - state.canY) * 12;
+      state.canVx = (state.canVx + springX * dt) * Math.pow(0.06, dt);
+      state.canVy = (state.canVy + springY * dt) * Math.pow(0.06, dt);
+      state.canX += state.canVx * dt;
+      state.canY += state.canVy * dt;
+    }
+
+    if (state.magnetTimer > 0) {
+      state.canX += Math.sin(state.time * 75) * 6;
+      state.canY += Math.cos(state.time * 68) * 4;
+    }
+
+    if (state.drinkAnim > 0) {
+      state.drinkAnim = Math.max(0, state.drinkAnim - dt);
+      state.canTargetAngle = state.drinkAnim > 0.30 ? 1.36 : 0;
+    }
+
+    state.canAngle += (state.canTargetAngle - state.canAngle) * Math.min(1, dt * 15);
+
+    // ★ 指摘3：スープの液面が缶の傾きと角速度でリアルに波打つスロッシング物理！
+    const angularVel = (state.canAngle - prevAngle) / Math.max(dt, 0.008);
+    // 重力水平成分（-canAngle）に向かって液面が水平を保とうとしつつ、慣性でオーバーシュートして波打つ！
+    const targetSlosh = -Math.sin(state.canAngle) * 0.85;
+    state.sloshVel += ((targetSlosh - state.sloshTilt) * 28 - angularVel * 0.65) * dt;
+    state.sloshVel *= Math.pow(0.14, dt);
+    state.sloshTilt = Math.max(-1.1, Math.min(1.1, state.sloshTilt + state.sloshVel * dt));
+
+    // 渦の余韻キープとゆっくり沈降
+    if (!state.draggingCan && state.spoonTimer <= 0 && state.fanTimer <= 0 && state.turntableTimer <= 0) {
+      if (state.swirlHoldTimer > 0) {
+        state.swirlHoldTimer = Math.max(0, state.swirlHoldTimer - dt);
+      } else {
+        state.swirlEnergy = Math.max(0, state.swirlEnergy - dt * 0.32);
+      }
+    }
+
+    const swirl = state.swirlEnergy;
+    const mobility = 1.0 + (0.88 - state.soupLevel) * 1.15;
+
+    state.swirlPhase += dt * (2.5 + swirl * 12.0 * mobility) * state.swirlDir;
+    state.wavePhase += dt * (3.0 + swirl * 11.0 + Math.abs(state.sloshVel) * 1.5);
+
+    // 缶内のコーン粒アップデート
+    state.kernelsInCan.forEach((k, idx) => {
+      if (k.rushToMouth) {
+        k.lx += (0.45 - k.lx) * Math.min(1, dt * 15);
+        k.ly += (-0.92 - k.ly) * Math.min(1, dt * 15);
+        k.rot += dt * 10;
+        k.depthZ = 1;
+        return;
+      }
+
+      // 最後の1粒が「しがみつき」または「急ブレーキ＆舌出し」リアクション中の位置制御
+      if (k.isLast && state.lastReactionTimer > 0) {
+        if (state.lastReactionTimer > 0.25) {
+          // 窓の上フチ／飲み口の手前でしっかり踏ん張る位置
+          k.lx += (0.28 - k.lx) * Math.min(1, dt * 16);
+          k.ly += (-0.86 - k.ly) * Math.min(1, dt * 16);
+          k.rot = 0;
+        } else {
+          // リアクション終わりにひょいっと缶の中へ戻る
+          const backLx = state.lastKernelMode === 'rim_hide' ? -0.74 : -0.10;
+          const backLy = state.lastKernelMode === 'rim_hide' ? 0.02 : 0.12;
+          k.lx += (backLx - k.lx) * Math.min(1, dt * 10);
+          k.ly += (backLy - k.ly) * Math.min(1, dt * 10);
+        }
+        k.depthZ = 1;
+        return;
+      }
+
+      // 最後の1粒の待機・隠れ行動
+      if (k.isLast && state.kernelsInCan.length <= 3) {
+        if (state.readyForFinalPop) {
+          k.dizzyAngle += dt * 9;
+          const tx = 0.30 + Math.sin(state.time * 3.2) * 0.08;
+          const ty = -0.74 + Math.cos(state.time * 2.6) * 0.05;
+          k.lx += (tx - k.lx) * Math.min(1, dt * 7.0);
+          k.ly += (ty - k.ly) * Math.min(1, dt * 7.0);
+          k.rot = Math.sin(state.time * 3) * 0.15;
+          k.depthZ = 1;
+          return;
+        }
+        if (state.lastKernelMode === 'rim_hide' && state.fanTimer <= 0 && swirl < 0.75) {
+          const tx = state.lastKernelHideSide * 0.74;
+          const ty = 0.02 + Math.sin(state.time * 4) * 0.03;
+          k.lx += (tx - k.lx) * Math.min(1, dt * 7.5);
+          k.ly += (ty - k.ly) * Math.min(1, dt * 6.5);
+          k.rot = 0.18;
+          k.depthZ = 1;
+          return;
+        }
+        if (state.lastKernelMode === 'bubble_hide' && state.magnetTimer <= 0) {
+          const tx = -0.14 + Math.sin(state.time * 2.4) * 0.34;
+          const ty = -0.22 + Math.cos(state.time * 1.9) * 0.14;
+          k.lx += (tx - k.lx) * Math.min(1, dt * 5.5);
+          k.ly += (ty - k.ly) * Math.min(1, dt * 5.5);
+          k.rot = Math.sin(state.time * 2.2) * 0.15;
+          k.depthZ = 1;
+          return;
+        }
+      }
+
+      if (swirl > 0.18) {
+        // 渦巻き舞い上がりモード！半分以上の粒が上の方まで大きく渦巻いて舞い上がる
+        k.orbitPhase += dt * (4.2 + swirl * 10.0 * mobility) * state.swirlDir;
+        const currentRadius = k.orbitRadius * Math.min(1.06, 0.65 + swirl * 0.40);
+        const swirlTargetLx = Math.sin(k.orbitPhase) * currentRadius;
+        k.depthZ = Math.cos(k.orbitPhase);
+
+        k.lx += (swirlTargetLx - k.lx) * Math.min(1, dt * (6.5 + swirl * 8.5));
+
+        const liftCeiling = k.targetPeakLy + Math.sin(k.orbitPhase * 2 + k.id) * 0.05;
+        if (k.ly > liftCeiling) {
+          const liftRate = (5.5 + swirl * 9.5) * mobility;
+          k.ly += (liftCeiling - k.ly) * Math.min(1, dt * liftRate);
+        } else {
+          k.ly += (liftCeiling - k.ly) * Math.min(1, dt * 2.5);
+        }
+
+        // 最後の1粒は渦の中でもイタズラ顔が読みやすいよう角度変化を抑える
+        if (k.isLast) {
+          k.rot = Math.sin(k.orbitPhase) * 0.25;
+        } else {
+          k.rot += dt * (3.5 + swirl * 9.0) * state.swirlDir;
+        }
+      } else {
+        // 振るのを止めたあと：数秒かけてゆっくり沈む
+        const col = idx % 6;
+        const row = Math.floor(idx / 6);
+        const restBottomLy = (k.isLast ? 0.36 : (0.50 + row * 0.085)) + Math.sin(state.time * 1.6 + k.id * 1.3) * 0.045;
+
+        if (k.ly < restBottomLy - 0.03) {
+          if (swirl > 0.01) {
+            k.orbitPhase += dt * (1.8 + swirl * 6.0) * state.swirlDir;
+            const fadeLx = Math.sin(k.orbitPhase) * k.orbitRadius * 0.55;
+            k.lx += (fadeLx - k.lx) * Math.min(1, dt * 2.5);
+          } else {
+            const flutterVx = Math.sin(state.time * 2.8 + k.id * 1.9) * 0.28;
+            k.lx += flutterVx * dt;
+          }
+          k.ly = Math.min(restBottomLy, k.ly + k.sinkSpeed * dt);
+          if (k.isLast) {
+            k.rot += (0 - k.rot) * Math.min(1, dt * 4);
+          } else {
+            k.rot += Math.sin(state.time * 2.6 + k.id) * dt * 2.0;
+          }
+        } else {
+          const restLx = k.isLast ? (0.05 + Math.sin(state.time * 1.3) * 0.08) : (-0.56 + col * 0.22 + Math.sin(state.time * 1.4 + k.id) * 0.05);
+          k.ly += (restBottomLy - k.ly) * Math.min(1, dt * 2.8);
+          k.lx += (restLx - k.lx) * Math.min(1, dt * 1.8);
+          if (k.isLast) {
+            k.rot = Math.sin(state.time * 1.5) * 0.08;
+          } else {
+            k.rot += Math.sin(state.time * 1.2 + k.id) * dt * 0.6;
+          }
+        }
+        k.depthZ = k.isLast ? 1 : (k.depthZ * Math.pow(0.25, dt));
+      }
+
+      k.lx = Math.max(-0.76, Math.min(0.76, k.lx));
+      k.ly = Math.max(-0.92, Math.min(0.84, k.ly));
+    });
+
+    // 飲み口から右のお皿へ飛び出すコーン粒キュー処理
+    for (let i = state.drinkPourQueue.length - 1; i >= 0; i--) {
+      const item = state.drinkPourQueue[i];
+      item.delay -= dt;
+      if (item.delay <= 0) {
+        const kIdx = state.kernelsInCan.indexOf(item.kernel);
+        if (kIdx !== -1) {
+          state.kernelsInCan.splice(kIdx, 1);
+        }
+
+        const mouth = getCanMouthWorldPos();
+        const plate = getPlatePos();
+        const slot = PLATE_SLOTS[item.slotIdx];
+
+        const plateScale = 1.06;
+        const targetX = plate.x + slot.dx * plateScale;
+        const targetY = (plate.y - 12) + slot.dy * plateScale;
+
+        state.flyingKernels.push({
+          isLast: item.isLast,
+          x: mouth.x,
+          y: mouth.y,
+          sx: mouth.x,
+          sy: mouth.y,
+          tx: targetX,
+          ty: targetY,
+          targetRot: item.isLast ? 0 : slot.rot,
+          rot: item.kernel.rot,
+          slotIdx: item.slotIdx,
+          combo: item.combo,
+          t: 0,
+          dur: item.isLast ? 0.98 : 0.66,
+          arcH: item.isLast ? 260 : 175,
+          trail: []
+        });
+
+        spawnSparkles(mouth.x, mouth.y, item.isLast ? 18 : 7, '#ffe082');
+        Sound.playPop(state.platedKernels.length + item.combo);
+        state.drinkPourQueue.splice(i, 1);
+      }
+    }
+
+    // 空中を飛んでお皿に着地する粒の更新
+    for (let i = state.flyingKernels.length - 1; i >= 0; i--) {
+      const fk = state.flyingKernels[i];
+      fk.t += dt;
+      const p = Math.min(1, fk.t / fk.dur);
+
+      fk.trail.push({ x: fk.x, y: fk.y });
+      if (fk.trail.length > 9) fk.trail.shift();
+
+      fk.x = fk.sx + (fk.tx - fk.sx) * p;
+      fk.y = fk.sy + (fk.ty - fk.sy) * p - Math.sin(p * Math.PI) * fk.arcH;
+      fk.rot += dt * (fk.isLast ? 6 : 11);
+
+      if (fk.isLast && Math.random() < 0.8) {
+        spawnSparkles(fk.x, fk.y, 1, '#fff176');
+      }
+
+      if (p >= 1) {
+        state.platedKernels.push({
+          slotIdx: fk.slotIdx,
+          rot: fk.targetRot,
+          isLast: fk.isLast,
+          bounce: 1.0
+        });
+        state.platedKernels.sort((a, b) => a.slotIdx - b.slotIdx);
+
+        state.plateGlowAlpha = 1.0;
+        Sound.playLand(fk.combo);
+        spawnSparkles(fk.tx, fk.ty, fk.isLast ? 28 : 8, '#ffe066');
+        state.flyingKernels.splice(i, 1);
+
+        // ★ 拡充2：5粒溜まるごとに青い小鳥がお皿のフチへ応援＆仲間が1匹増える！
+        checkBirdCheerMilestone();
+
+        if (state.platedKernels.length >= TOTAL_KERNELS && state.stage !== 4) {
+          enterFinale();
+        }
+      }
+    }
+
+    state.platedKernels.forEach(pk => {
+      if (pk.bounce > 0) pk.bounce = Math.max(0, pk.bounce - dt * 3.4);
+    });
+
+    for (let i = 0; i < state.methodPopScale.length; i++) {
+      if (state.methodPopScale[i] > 1) {
+        state.methodPopScale[i] = Math.max(1, state.methodPopScale[i] - dt * 2.5);
+      }
+    }
+
+    // 常時動く環境更新（湯気・雲・小鳥・スープ気泡）
+    state.steams.forEach(s => {
+      s.y += s.speed * dt;
+      if (s.y > 130) {
+        s.y = 0;
+        s.xOff = (Math.random() - 0.5) * 40;
+      }
+    });
+
+    state.clouds.forEach(c => {
+      c.x += c.v * dt;
+      if (c.x > BASE_W + 190) c.x = -190;
+    });
+
+    state.benchBird.peckTimer -= dt;
+    state.benchBird.hopPhase += dt * 4.5;
+    if (state.benchBird.peckTimer < -0.6) {
+      state.benchBird.peckTimer = 2.2 + Math.random() * 1.5;
+    }
+
+    state.soupBubbles.forEach(b => {
+      b.ly -= (b.speed + swirl * 0.9) * dt;
+      if (b.ly < 0.04) {
+        b.ly = 0.96;
+        b.lx = (Math.random() - 0.5) * 0.82;
+      }
+    });
+
+    for (let i = state.sparkles.length - 1; i >= 0; i--) {
+      const sp = state.sparkles[i];
+      sp.x += sp.vx * dt;
+      sp.y += sp.vy * dt;
+      sp.vy += 185 * dt;
+      sp.life -= dt;
+      sp.rot += dt * 4;
+      if (sp.life <= 0) state.sparkles.splice(i, 1);
+    }
+
+    for (let i = state.celebrationStars.length - 1; i >= 0; i--) {
+      const cs = state.celebrationStars[i];
+      cs.x += (cs.vx + Math.sin(state.time * 3 + i) * 34) * dt;
+      cs.y += cs.vy * dt;
+      cs.rot += cs.vrot * dt;
+      if (cs.y > BASE_H + 45) {
+        cs.y = -25;
+        cs.x = Math.random() * BASE_W;
+      }
+    }
+
+    // ★ 拡充3：缶の痕跡とコスプレ小物の登場ポップ減衰
+    state.canTraces.forEach(tr => {
+      if (tr.pop > 1) tr.pop = Math.max(1, tr.pop - dt * 2.8);
+    });
+    state.kernelCosplay.forEach(cp => {
+      if (cp.pop > 1) cp.pop = Math.max(1, cp.pop - dt * 3.0);
+    });
+
+    // ★ 拡充2：一斉ジャンプ・青い小鳥の飛行・背景の仲間・音符・紙吹雪フィナーレの更新
+    if (state.critterCheerJump > 0) {
+      state.critterCheerJump = Math.max(0, state.critterCheerJump - dt);
+    }
+    if (state.allKernelsJumpTimer > 0) {
+      state.allKernelsJumpTimer = Math.max(0, state.allKernelsJumpTimer - dt);
+    }
+
+    state.bgFriends.forEach(fr => {
+      if (fr.appear < 1) fr.appear = Math.min(1, fr.appear + dt * 3.6);
+      fr.hopPhase += dt * 4.2;
+    });
+
+    for (let i = state.birdNotes.length - 1; i >= 0; i--) {
+      const bn = state.birdNotes[i];
+      bn.x += bn.vx * dt;
+      bn.y += bn.vy * dt;
+      bn.life -= dt;
+      if (bn.life <= 0) state.birdNotes.splice(i, 1);
+    }
+
+    const bb = state.blueBird;
+    bb.wingPhase += dt * (bb.phase === 'bench' ? 5 : 22);
+    if (bb.phase === 'to_plate') {
+      const plate = getPlatePos();
+      bb.tx = plate.x - 126;
+      bb.ty = plate.y - 18;
+      bb.flightT = Math.min(1, bb.flightT + dt / bb.flightDur);
+      const p = bb.flightT;
+      bb.x = bb.sx + (bb.tx - bb.sx) * p;
+      bb.y = bb.sy + (bb.ty - bb.sy) * p - Math.sin(p * Math.PI) * 115;
+      bb.facing = bb.tx >= bb.sx ? 1 : -1;
+      if (p >= 1) {
+        bb.phase = 'cheering';
+        bb.facing = 1;
+        bb.noteTimer = 0.1;
+        Sound.playBirdChirp(state.birdMilestoneLevel + 1);
+        spawnSparkles(bb.x, bb.y - 12, 10, '#81d4fa');
+      }
+    } else if (bb.phase === 'cheering') {
+      const plate = getPlatePos();
+      bb.x = plate.x - 126;
+      bb.y = plate.y - 18 - Math.abs(Math.sin(state.time * 9.5)) * 12;
+      bb.facing = 1;
+      bb.noteTimer -= dt;
+      if (bb.noteTimer <= 0) {
+        bb.noteTimer = 0.55;
+        spawnBirdNote(bb.x + 8, bb.y - 18, '#29b6f6');
+      }
+      bb.cheerTimer -= dt;
+      if (bb.cheerTimer <= 0 && state.birdMilestoneLevel < 4 && state.stage < 4) {
+        bb.sx = bb.x;
+        bb.sy = bb.y;
+        bb.tx = 860;
+        bb.ty = 381;
+        bb.flightT = 0;
+        bb.flightDur = 0.78;
+        bb.phase = 'to_bench';
+        bb.facing = -1;
+      }
+    } else if (bb.phase === 'to_bench') {
+      bb.flightT = Math.min(1, bb.flightT + dt / bb.flightDur);
+      const p = bb.flightT;
+      bb.x = bb.sx + (bb.tx - bb.sx) * p;
+      bb.y = bb.sy + (bb.ty - bb.sy) * p - Math.sin(p * Math.PI) * 95;
+      bb.facing = -1;
+      if (p >= 1) {
+        bb.phase = 'bench';
+        bb.x = 860;
+        bb.y = 381;
+      }
+    } else if (bb.phase === 'bench') {
+      bb.x = 860;
+      bb.y = 381;
+      bb.facing = -1;
+    }
+
+    // フィナーレで紙吹雪と一緒に空を飛び回る小鳥たち
+    if (state.stage === 4) {
+      state.finaleFlock.forEach((fb, idx) => {
+        fb.t += dt;
+        fb.wingPhase += dt * 20;
+        const prevX = fb.x;
+        if (fb.t < 1.35) {
+          const p = fb.t / 1.35;
+          const ease = 1 - Math.pow(1 - p, 2.4);
+          const goalX = 600 + Math.cos(fb.phaseOff) * 320;
+          const goalY = 165 + idx * 36;
+          fb.x = fb.sx + (goalX - fb.sx) * ease + Math.sin(p * Math.PI * 2 + idx) * 45;
+          fb.y = fb.sy + (goalY - fb.sy) * ease - Math.sin(p * Math.PI) * 95;
+        } else {
+          const flyT = fb.t - 1.35;
+          const ang = fb.phaseOff + flyT * (0.95 + idx * 0.12);
+          fb.x = 600 + Math.cos(ang) * (340 + idx * 45);
+          fb.y = 165 + idx * 34 + Math.sin(ang * 2) * 48;
+        }
+        fb.facing = (fb.x - prevX) >= -0.05 ? 1 : -1;
+        if (Math.random() < 0.16) {
+          spawnSparkles(fb.x, fb.y, 1, '#fff59d');
+        }
+      });
+
+      state.confetti.forEach(cf => {
+        cf.vy = Math.min(210, cf.vy + 290 * dt);
+        cf.vx *= Math.pow(0.55, dt);
+        cf.x += (cf.vx + Math.sin(state.time * 3.2 + cf.sway) * 52) * dt;
+        cf.y += cf.vy * dt;
+        cf.rot += cf.vrot * dt;
+        cf.flip += cf.vflip * dt;
+        if (cf.y > BASE_H + 35) {
+          cf.y = -25;
+          cf.x = Math.random() * BASE_W;
+          cf.vy = 95 + Math.random() * 125;
+          cf.vx = (Math.random() - 0.5) * 60;
+        }
+      });
+    }
+
+    // ★ 拡充1：ズームイン対決モードの物理更新（逃げ回る1粒＆こすり笑い＆口元へ滑り上がり）
+    if (state.zoomMode !== 'none') {
+      if (!state.zoomDragging) {
+        state.zoomIdleTimer += dt;
+        state.zoomFingerAlpha = Math.max(0, state.zoomFingerAlpha - dt * 2.5);
+      }
+      const zk = state.zoomKernel;
+      zk.wiggle = Math.max(0, zk.wiggle - dt * 2.8);
+
+      if (state.zoomMode === 'opening') {
+        state.zoomBlend = Math.min(1, state.zoomBlend + dt * 2.5);
+        if (state.zoomBlend >= 1) {
+          state.zoomMode = 'open';
+        }
+      } else if (state.zoomMode === 'open') {
+        const minX = 195, maxX = 1005, minY = 200, maxY = 625;
+        if (zk.pauseTimer > 0) {
+          zk.pauseTimer = Math.max(0, zk.pauseTimer - dt);
+        }
+
+        if (state.zoomDragging) {
+          const dx = zk.x - state.zoomFingerX;
+          const dy = zk.y - state.zoomFingerY;
+          const dist = Math.hypot(dx, dy);
+
+          // 指が近づくとイタズラ顔でちょこまか逃げる（笑うほど足が鈍り、時々小休止して必ず追いつける！）
+          if (dist < 245 && zk.pauseTimer <= 0) {
+            zk.fleeTimer += dt;
+            if (zk.fleeTimer > 1.15) {
+              zk.fleeTimer = 0;
+              zk.pauseTimer = 0.30; // ちょっと息切れして止まる愛嬌
+            }
+            const nx = dist > 1 ? dx / dist : (Math.random() > 0.5 ? 1 : -1);
+            const ny = dist > 1 ? dy / dist : -1;
+            // 壁際に追い詰められたら中央側へくるんと回り込むベクトルを混ぜる
+            const toCenterX = (600 - zk.x) * 0.0038;
+            const toCenterY = (415 - zk.y) * 0.0038;
+            const tiredFactor = Math.max(0.28, 1 - zk.tickle * 0.68);
+            const accel = 1350 * tiredFactor;
+            zk.vx += (nx + toCenterX) * accel * dt;
+            zk.vy += (ny + toCenterY) * accel * dt;
+          }
+        } else {
+          // 放置中もぷかぷか楽しそうに揺れ動く（30秒放置でも常時自然な動き）
+          const hoverX = 600 + Math.sin(state.time * 1.9) * 145;
+          const hoverY = 435 + Math.cos(state.time * 2.5) * 65;
+          zk.vx += (hoverX - zk.x) * 2.2 * dt;
+          zk.vy += (hoverY - zk.y) * 2.2 * dt;
+        }
+
+        const maxSpd = 430 * Math.max(0.30, 1 - zk.tickle * 0.65);
+        const curSpd = Math.hypot(zk.vx, zk.vy);
+        if (curSpd > maxSpd) {
+          zk.vx = (zk.vx / curSpd) * maxSpd;
+          zk.vy = (zk.vy / curSpd) * maxSpd;
+        }
+
+        zk.vx *= Math.pow(0.045, dt);
+        zk.vy *= Math.pow(0.045, dt);
+        zk.x += zk.vx * dt;
+        zk.y += zk.vy * dt;
+
+        // 断面窓の内壁でぷるんと跳ね返る
+        if (zk.x < minX) { zk.x = minX; zk.vx = Math.abs(zk.vx) * 0.85 + 90; }
+        if (zk.x > maxX) { zk.x = maxX; zk.vx = -Math.abs(zk.vx) * 0.85 - 90; }
+        if (zk.y < minY) { zk.y = minY; zk.vy = Math.abs(zk.vy) * 0.85 + 90; }
+        if (zk.y > maxY) { zk.y = maxY; zk.vy = -Math.abs(zk.vy) * 0.85 - 90; }
+
+        zk.rot = Math.max(-0.35, Math.min(0.35, zk.vx * 0.0009)) + Math.sin(state.time * 38) * 0.14 * zk.wiggle;
+      } else if (state.zoomMode === 'sliding') {
+        // 笑って力が抜け、飲み口（右上 x:825, y:126）までつる〜んと滑り上がる！
+        zk.slideTimer += dt;
+        const p = Math.min(1, zk.slideTimer / 1.32);
+        const ease = 1 - Math.pow(1 - p, 3);
+        const mouthX = 825;
+        const mouthY = 126;
+        zk.x = zk.startX + (mouthX - zk.startX) * ease + Math.sin(p * Math.PI) * 55;
+        zk.y = zk.startY + (mouthY - zk.startY) * ease;
+        zk.rot = Math.sin(state.time * 8) * 0.16;
+        if (Math.random() < 0.45) {
+          spawnSparkles(zk.x + (Math.random() - 0.5) * 50, zk.y + 30, 1, '#fff59d');
+        }
+        if (zk.slideTimer >= 1.72) {
+          // 元の画面へ戻り、最後の1粒が口元で待機して「のむ」ボタンが光る！
+          state.zoomCompleted = true;
+          state.readyForFinalPop = true;
+          state.lastReactionTimer = 0;
+          state.lastKernelMode = 'dizzy';
+          state.lastKernelBubbleR = 0;
+          const lk = state.kernelsInCan.find(k => k.isLast);
+          if (lk) {
+            lk.lx = 0.32;
+            lk.ly = -0.80;
+          }
+          state.zoomMode = 'closing';
+          Sound.playZoomOpen(true);
+        }
+      } else if (state.zoomMode === 'closing') {
+        state.zoomBlend = Math.max(0, state.zoomBlend - dt * 2.6);
+        if (state.zoomBlend <= 0) {
+          state.zoomMode = 'none';
+        }
+      }
+    }
+  }
+
+  // =========================================================================
+  // 共通図形＆コーン粒描画（指摘1：最後の1粒は1.45倍・太輪郭・イタズラ顔・専用リアクション！）
+  // =========================================================================
+  function lerpColor(hexA, hexB, t) {
+    const a = parseInt(hexA.slice(1), 16);
+    const b = parseInt(hexB.slice(1), 16);
+    const ar = (a >> 16) & 255, ag = (a >> 8) & 255, ab = a & 255;
+    const br = (b >> 16) & 255, bg = (b >> 8) & 255, bb = b & 255;
+    const r = Math.round(ar + (br - ar) * t);
+    const g = Math.round(ag + (bg - ag) * t);
+    const bl = Math.round(ab + (bb - ab) * t);
+    return `rgb(${r},${g},${bl})`;
+  }
+
+  function roundRectPath(x, y, w, h, r) {
+    const rr = Math.min(r, w * 0.5, h * 0.5);
+    ctx.beginPath();
+    ctx.moveTo(x + rr, y);
+    ctx.arcTo(x + w, y, x + w, y + h, rr);
+    ctx.arcTo(x + w, y + h, x, y + h, rr);
+    ctx.arcTo(x, y + h, x, y, rr);
+    ctx.arcTo(x, y, x + w, y, rr);
+    ctx.closePath();
+  }
+
+  // 三角形の描画欠けが絶対に起きない安全な単独円塗りつぶしヘルパー
+  function fillCircle(x, y, r, style) {
+    if (style) ctx.fillStyle = style;
+    ctx.beginPath();
+    ctx.arc(x, y, r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  function drawStar(x, y, r, points = 4, innerRatio = 0.42, rot = 0) {
+    ctx.beginPath();
+    for (let i = 0; i < points * 2; i++) {
+      const rad = i % 2 === 0 ? r : r * innerRatio;
+      const a = rot + (i * Math.PI) / points;
+      const px = x + Math.cos(a) * rad;
+      const py = y + Math.sin(a) * rad;
+      if (i === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  // コーン粒の描画（通常粒 vs 特大イタズラ顔の最後の1粒）
+  function drawCornKernel(x, y, radius, rot, isLast, extra = null) {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.rotate(rot);
+
+    if (!isLast) {
+      // 通常粒（くっきり主線と鮮やかな黄金色）
+      const w = radius * 1.16;
+      const h = radius * 0.96;
+      const grad = ctx.createRadialGradient(-w * 0.25, -h * 0.25, radius * 0.1, 0, 0, radius * 1.25);
+      grad.addColorStop(0, '#fff9bf');
+      grad.addColorStop(0.55, '#ffcc29');
+      grad.addColorStop(1, '#d97e00');
+
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.moveTo(-w * 0.55, -h * 0.85);
+      ctx.bezierCurveTo(w * 0.75, -h * 1.05, w * 1.05, h * 0.85, -w * 0.45, h * 0.88);
+      ctx.bezierCurveTo(-w * 1.05, h * 0.55, -w * 1.05, -h * 0.55, -w * 0.55, -h * 0.85);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.lineWidth = 2.0;
+      ctx.strokeStyle = '#7a4100';
+      ctx.stroke();
+
+      ctx.fillStyle = '#fff9e6';
+      ctx.beginPath();
+      ctx.ellipse(-w * 0.58, 0, w * 0.22, h * 0.34, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = 'rgba(255,255,255,0.82)';
+      ctx.beginPath();
+      ctx.ellipse(w * 0.12, -h * 0.34, w * 0.28, h * 0.15, -0.3, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+      return;
+    }
+
+    // =====================================================================
+    // ★ 指摘1：最後の1粒（1.46倍特大サイズ・極太輪郭・大きく読めるイタズラ顔！）
+    // 顔が正面で大きくハッキリ読めるよう、上がふっくら広い王様コーン粒シルエット
+    // =====================================================================
+    const mode = (extra && extra.mode) ? extra.mode : 'smug'; // 'smug' | 'cling' | 'tongue' | 'dizzy' | 'happy'
+    const rx = radius * 1.08;
+    const ry = radius * 1.02;
+
+    // 急ブレーキ時は横にグッと潰れて踏ん張るポーズ
+    if (mode === 'tongue') {
+      ctx.scale(1.12, 0.90);
+    } else if (mode === 'cling') {
+      ctx.scale(0.95, 1.08);
+    }
+
+    // ★ 拡充3（背面）：なびく赤いミニマント（id: 3）は粒の背後に描画して顔を一切隠さない！
+    if (hasCosplay(3)) {
+      const cpPop = getCosplayPop(3);
+      const flutter = Math.sin(state.time * 7.5) * 0.12;
+      ctx.save();
+      ctx.scale(cpPop, cpPop);
+      ctx.rotate(flutter);
+      ctx.fillStyle = '#e53935';
+      ctx.strokeStyle = '#3b1d00';
+      ctx.lineWidth = Math.max(2.2, radius * 0.10);
+      ctx.beginPath();
+      ctx.moveTo(-rx * 0.55, -ry * 0.35);
+      ctx.quadraticCurveTo(-rx * 1.38, ry * 0.35, -rx * 1.15, ry * 1.02);
+      ctx.quadraticCurveTo(0, ry * 0.84, rx * 1.15, ry * 1.02);
+      ctx.quadraticCurveTo(rx * 1.38, ry * 0.35, rx * 0.55, -ry * 0.35);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    const bodyGrad = ctx.createRadialGradient(-rx * 0.25, -ry * 0.35, radius * 0.12, 0, 0, radius * 1.35);
+    bodyGrad.addColorStop(0, '#fffef0');
+    bodyGrad.addColorStop(0.42, '#ffe033');
+    bodyGrad.addColorStop(1, '#e68200');
+
+    ctx.fillStyle = bodyGrad;
+    ctx.beginPath();
+    ctx.moveTo(0, -ry * 1.02);
+    ctx.bezierCurveTo(rx * 1.18, -ry * 1.02, rx * 1.15, ry * 0.68, rx * 0.45, ry * 0.96);
+    ctx.bezierCurveTo(rx * 0.15, ry * 1.08, -rx * 0.15, ry * 1.08, -rx * 0.45, ry * 0.96);
+    ctx.bezierCurveTo(-rx * 1.15, ry * 0.68, -rx * 1.18, -ry * 1.02, 0, -ry * 1.02);
+    ctx.closePath();
+    ctx.fill();
+
+    // 太く力強い主線（周囲から一発で見分けられる！）
+    ctx.lineWidth = Math.max(3.4, radius * 0.17);
+    ctx.strokeStyle = '#3b1d00';
+    ctx.lineJoin = 'round';
+    ctx.stroke();
+
+    // 下部の白い胚芽アクセントと上部のツヤハイライト
+    ctx.fillStyle = '#fff9e6';
+    ctx.beginPath();
+    ctx.ellipse(0, ry * 0.78, rx * 0.34, ry * 0.16, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = 'rgba(255,255,255,0.85)';
+    ctx.beginPath();
+    ctx.ellipse(-rx * 0.34, -ry * 0.58, rx * 0.28, ry * 0.13, -0.35, 0, Math.PI * 2);
+    ctx.fill();
+
+    // -----------------------------------------------------------------
+    // 表情描画（眉・目・ニヤリ口／あっかんべー舌出し／しがみつき手）
+    // -----------------------------------------------------------------
+    ctx.lineCap = 'round';
+    ctx.strokeStyle = '#3b1d00';
+    ctx.fillStyle = '#3b1d00';
+
+    if (mode === 'tickled' || mode === 'laugh_limp') {
+      // ★ 拡充1：ズームイン対決でこすられてケタケタ笑う顔＆力が抜けたニコニコ脱力顔！
+      fillCircle(-rx * 0.55, ry * 0.12, radius * 0.20, 'rgba(255, 105, 145, 0.55)');
+      fillCircle(rx * 0.55, ry * 0.12, radius * 0.20, 'rgba(255, 105, 145, 0.55)');
+
+      ctx.strokeStyle = '#3b1d00';
+      ctx.lineWidth = Math.max(2.6, radius * 0.13);
+      if (mode === 'tickled') {
+        // くすぐったくて「＞ ＜」笑い目！
+        ctx.beginPath();
+        ctx.moveTo(-rx * 0.52, -ry * 0.20); ctx.lineTo(-rx * 0.20, -ry * 0.06); ctx.lineTo(-rx * 0.52, ry * 0.08);
+        ctx.moveTo(rx * 0.52, -ry * 0.20);  ctx.lineTo(rx * 0.20, -ry * 0.06);  ctx.lineTo(rx * 0.52, ry * 0.08);
+        ctx.stroke();
+      } else {
+        // 力が抜けた幸せ「⌒ ⌒」笑い目！
+        [-0.36, 0.36].forEach(ex => {
+          ctx.beginPath();
+          ctx.arc(rx * ex, -ry * 0.04, radius * 0.23, Math.PI * 1.1, Math.PI * 1.9);
+          ctx.stroke();
+        });
+      }
+
+      // アハハと大きく開いた笑い口
+      ctx.fillStyle = '#ff6b8b';
+      ctx.beginPath();
+      ctx.arc(0, ry * 0.22, radius * 0.34, 0, Math.PI);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+
+      // 笑い涙のキラキラ粒
+      fillCircle(-rx * 0.66, -ry * 0.10, radius * 0.11, '#4fc3f7');
+      fillCircle(rx * 0.66, -ry * 0.10, radius * 0.11, '#4fc3f7');
+
+      // 力が抜けてだら〜んと下がった可愛い両手
+      [-1, 1].forEach(side => {
+        const wave = mode === 'tickled' ? Math.sin(state.time * 32 + side) * radius * 0.18 : radius * 0.22;
+        ctx.fillStyle = '#ffe033';
+        ctx.beginPath();
+        ctx.arc(rx * side * 1.12, ry * 0.25 + wave, radius * 0.21, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      });
+    } else if (mode === 'dizzy') {
+      // 目を回した「＠ ＠」顔
+      ctx.lineWidth = Math.max(2.2, radius * 0.11);
+      [-0.36, 0.36].forEach(ex => {
+        ctx.beginPath();
+        ctx.arc(rx * ex, -ry * 0.12, radius * 0.23, 0, Math.PI * 1.75);
+        ctx.stroke();
+      });
+      // ふにゃふにゃ口
+      ctx.beginPath();
+      ctx.moveTo(-rx * 0.28, ry * 0.36);
+      ctx.quadraticCurveTo(-rx * 0.1, ry * 0.24, 0, ry * 0.36);
+      ctx.quadraticCurveTo(rx * 0.1, ry * 0.48, rx * 0.28, ry * 0.36);
+      ctx.stroke();
+    } else if (mode === 'happy') {
+      // お皿の頂点に出たあとのスッキリ笑顔
+      ctx.lineWidth = Math.max(2.5, radius * 0.12);
+      [-0.36, 0.36].forEach(ex => {
+        ctx.beginPath();
+        ctx.arc(rx * ex, -ry * 0.08, radius * 0.2, Math.PI * 1.1, Math.PI * 1.9);
+        ctx.stroke();
+      });
+      ctx.fillStyle = '#ff7043';
+      ctx.beginPath();
+      ctx.arc(0, ry * 0.24, radius * 0.26, 0, Math.PI);
+      ctx.fill();
+      ctx.stroke();
+    } else if (mode === 'cling') {
+      // ★ 専用リアクションA：小さな両手で缶のフチに必死にしがみついて踏みとどまる！
+      // 踏ん張る「＞ ＜」目と吊り上がった眉
+      ctx.lineWidth = Math.max(2.6, radius * 0.13);
+      // 眉
+      ctx.beginPath();
+      ctx.moveTo(-rx * 0.56, -ry * 0.42); ctx.lineTo(-rx * 0.18, -ry * 0.26);
+      ctx.moveTo(rx * 0.56, -ry * 0.42);  ctx.lineTo(rx * 0.18, -ry * 0.26);
+      ctx.stroke();
+      // ＞ ＜ の目
+      ctx.beginPath();
+      ctx.moveTo(-rx * 0.50, -ry * 0.18); ctx.lineTo(-rx * 0.22, -ry * 0.06); ctx.lineTo(-rx * 0.50, ry * 0.06);
+      ctx.moveTo(rx * 0.50, -ry * 0.18);  ctx.lineTo(rx * 0.22, -ry * 0.06);  ctx.lineTo(rx * 0.50, ry * 0.06);
+      ctx.stroke();
+      // イーッと歯を食いしばるニヤリ口
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      roundRectPath(-rx * 0.36, ry * 0.24, rx * 0.72, ry * 0.26, 5);
+      ctx.fill();
+      ctx.stroke();
+
+      // ★ 上の金属フチをギュッと掴んでいる小さな両腕＆丸いおてて！
+      [-0.64, 0.64].forEach(side => {
+        ctx.strokeStyle = '#3b1d00';
+        ctx.lineWidth = Math.max(3.2, radius * 0.16);
+        ctx.beginPath();
+        ctx.moveTo(rx * side * 0.85, -ry * 0.35);
+        ctx.lineTo(rx * side * 1.15, -ry * 0.98);
+        ctx.stroke();
+
+        // フチを握りしめる小さな黄色い手
+        ctx.fillStyle = '#ffe033';
+        ctx.beginPath();
+        ctx.arc(rx * side * 1.15, -ry * 1.02, radius * 0.26, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.lineWidth = Math.max(2.4, radius * 0.12);
+        ctx.stroke();
+      });
+
+      // 踏ん張りの汗しぶき2粒
+      ctx.fillStyle = '#4fc3f7';
+      fillCircle(-rx * 1.22, -ry * 0.35, radius * 0.14);
+      fillCircle(rx * 1.25, -ry * 0.25, radius * 0.12);
+
+    } else if (mode === 'tongue') {
+      // ★ 専用リアクションB：飲み口直前で急ブレーキしてピンクの舌を出す「あっかんべー！」
+      ctx.lineWidth = Math.max(2.6, radius * 0.13);
+      // イタズラ眉
+      ctx.beginPath();
+      ctx.moveTo(-rx * 0.58, -ry * 0.44); ctx.lineTo(-rx * 0.18, -ry * 0.30);
+      ctx.moveTo(rx * 0.58, -ry * 0.48);  ctx.lineTo(rx * 0.18, -ry * 0.32);
+      ctx.stroke();
+
+      // 左目はウインク「＞」、右目はパッチリ白目＋黒目！
+      ctx.beginPath();
+      ctx.moveTo(-rx * 0.52, -ry * 0.18);
+      ctx.lineTo(-rx * 0.22, -ry * 0.05);
+      ctx.lineTo(-rx * 0.52, ry * 0.08);
+      ctx.stroke();
+
+      fillCircle(rx * 0.36, -ry * 0.06, radius * 0.24, '#ffffff');
+      ctx.lineWidth = Math.max(2.0, radius * 0.10);
+      ctx.stroke();
+      fillCircle(rx * 0.32, -ry * 0.06, radius * 0.13, '#3b1d00');
+
+      // 大きく開けた口＋飛び出すピンクのあっかんべー舌！
+      ctx.fillStyle = '#5d1919';
+      ctx.lineWidth = Math.max(2.4, radius * 0.12);
+      ctx.beginPath();
+      ctx.arc(0, ry * 0.26, radius * 0.34, 0, Math.PI);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+
+      // ベーッと出た大きなピンクの舌
+      ctx.fillStyle = '#ff6b8b';
+      ctx.beginPath();
+      ctx.ellipse(rx * 0.06, ry * 0.58, radius * 0.26, radius * 0.34, 0.12, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(rx * 0.04, ry * 0.36);
+      ctx.lineTo(rx * 0.07, ry * 0.72);
+      ctx.stroke();
+
+      // 横でブレーキをかける小さな両手
+      [-1, 1].forEach(side => {
+        ctx.fillStyle = '#ffe033';
+        ctx.beginPath();
+        ctx.arc(rx * side * 1.15, ry * 0.12, radius * 0.23, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      });
+
+    } else {
+      // ★ 通常時（'smug'）：遠くからでもハッキリ読める太いイタズラV字眉・大きな目・ニヤリ口！
+      // 1. 大きな白目＋イタズラっぽく上目遣いの黒目
+      [-0.36, 0.36].forEach(ex => {
+        fillCircle(rx * ex, -ry * 0.08, radius * 0.25, '#ffffff');
+        ctx.lineWidth = Math.max(2.0, radius * 0.10);
+        ctx.strokeStyle = '#3b1d00';
+        ctx.stroke();
+
+        fillCircle(rx * ex + radius * 0.05, -ry * 0.11, radius * 0.14, '#261100');
+        fillCircle(rx * ex + radius * 0.09, -ry * 0.16, radius * 0.05, '#ffffff');
+      });
+
+      // 2. 太くキリッと傾いたイタズラV字眉（＼ ／）
+      ctx.strokeStyle = '#3b1d00';
+      ctx.lineWidth = Math.max(3.0, radius * 0.15);
+      ctx.beginPath();
+      ctx.moveTo(-rx * 0.64, -ry * 0.44);
+      ctx.lineTo(-rx * 0.14, -ry * 0.25);
+      ctx.moveTo(rx * 0.64, -ry * 0.44);
+      ctx.lineTo(rx * 0.14, -ry * 0.25);
+      ctx.stroke();
+
+      // 3. 片方の口角がグイッと上がった白い歯が見える「ニヤリ口」！
+      ctx.fillStyle = '#ffffff';
+      ctx.lineWidth = Math.max(2.4, radius * 0.12);
+      ctx.beginPath();
+      ctx.moveTo(-rx * 0.42, ry * 0.30);
+      ctx.quadraticCurveTo(rx * 0.05, ry * 0.34, rx * 0.50, ry * 0.14);
+      ctx.quadraticCurveTo(rx * 0.36, ry * 0.62, -rx * 0.42, ry * 0.30);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    }
+
+    // =====================================================================
+    // ★ 拡充3（前面）：最後の1粒が1つずつ身につける対抗コスプレ小物！
+    // 顔の中央（眉・目・口）を避けた専用スロットに装着するので表情も100%くっきり！
+    // =====================================================================
+    const limpTilt = (mode === 'laugh_limp') ? 0.16 : 0;
+
+    // 4: 吸盤ミニブーツ（足元左右）
+    if (hasCosplay(4)) {
+      const p = getCosplayPop(4);
+      ctx.save();
+      ctx.scale(p, p);
+      ctx.fillStyle = '#ef5350';
+      ctx.strokeStyle = '#3b1d00';
+      ctx.lineWidth = Math.max(2.0, radius * 0.10);
+      [-0.42, 0.42].forEach(bx => {
+        ctx.beginPath();
+        ctx.ellipse(rx * bx, ry * 1.00, radius * 0.24, radius * 0.15, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      });
+      ctx.restore();
+    }
+
+    // 0: 小さなヘルメット（頭のてっぺん・眉より上！）
+    if (hasCosplay(0)) {
+      const p = getCosplayPop(0);
+      ctx.save();
+      ctx.translate(0, -ry * 0.80);
+      ctx.rotate(limpTilt);
+      ctx.scale(p, p);
+      ctx.fillStyle = '#ff7043';
+      ctx.strokeStyle = '#3b1d00';
+      ctx.lineWidth = Math.max(2.2, radius * 0.11);
+      ctx.beginPath();
+      ctx.arc(0, 0, rx * 0.74, Math.PI, 0, false);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      // ヘルメットの黄色いセンターライン＆ツバ
+      ctx.fillStyle = '#ffee58';
+      roundRectPath(-rx * 0.13, -rx * 0.74, rx * 0.26, rx * 0.68, 3);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#cfd8dc';
+      roundRectPath(-rx * 0.84, -ry * 0.08, rx * 1.68, ry * 0.18, 4);
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // 2: ゴーグル（おでこ／ヘルメット正面に装着し、目を隠さずクールに決まる！）
+    if (hasCosplay(2)) {
+      const p = getCosplayPop(2);
+      ctx.save();
+      ctx.translate(0, -ry * 0.82);
+      ctx.rotate(limpTilt);
+      ctx.scale(p, p);
+      ctx.strokeStyle = '#37474f';
+      ctx.lineWidth = Math.max(2.4, radius * 0.11);
+      ctx.beginPath();
+      ctx.moveTo(-rx * 0.78, 0);
+      ctx.lineTo(rx * 0.78, 0);
+      ctx.stroke();
+      [-0.32, 0.32].forEach(gx => {
+        fillCircle(rx * gx, 0, radius * 0.24, '#4dd0e1');
+        ctx.lineWidth = Math.max(2.2, radius * 0.10);
+        ctx.strokeStyle = '#263238';
+        ctx.stroke();
+        fillCircle(rx * gx - radius * 0.07, -radius * 0.07, radius * 0.07, '#ffffff');
+      });
+      ctx.restore();
+    }
+
+    // 1: ミニ盾（左脇に構える騎士の丸盾）
+    if (hasCosplay(1)) {
+      const p = getCosplayPop(1);
+      ctx.save();
+      ctx.translate(-rx * 1.04, ry * 0.18);
+      ctx.rotate(-0.18 - limpTilt);
+      ctx.scale(p, p);
+      fillCircle(0, 0, radius * 0.42, '#cfd8dc');
+      ctx.lineWidth = Math.max(2.2, radius * 0.11);
+      ctx.strokeStyle = '#3b1d00';
+      ctx.stroke();
+      fillCircle(0, 0, radius * 0.27, '#29b6f6');
+      ctx.stroke();
+      fillCircle(0, 0, radius * 0.10, '#ffd54f');
+      ctx.restore();
+    }
+
+    // 5: ミニ剣／つっかえ棒（右脇に構えてミニ盾と対になる可愛い装備）
+    if (hasCosplay(5)) {
+      const p = getCosplayPop(5);
+      ctx.save();
+      ctx.translate(rx * 1.06, ry * 0.16);
+      ctx.rotate(0.32 + limpTilt);
+      ctx.scale(p, p);
+      ctx.strokeStyle = '#3b1d00';
+      ctx.lineWidth = Math.max(2.0, radius * 0.10);
+      // 剣身
+      ctx.fillStyle = '#eceff1';
+      ctx.beginPath();
+      ctx.moveTo(0, -radius * 0.72);
+      ctx.lineTo(radius * 0.16, -radius * 0.08);
+      ctx.lineTo(-radius * 0.16, -radius * 0.08);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      // つば＆柄
+      ctx.fillStyle = '#ffb300';
+      roundRectPath(-radius * 0.26, -radius * 0.10, radius * 0.52, radius * 0.14, 3);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#8d6e63';
+      roundRectPath(-radius * 0.09, radius * 0.04, radius * 0.18, radius * 0.24, 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    ctx.restore();
+  }
+
+  // =========================================================================
+  // 指摘3：背景の整理（低彩度・高明度のすっきり統一された背景、木の葉の三角欠け修正、浮遊楕円ゼロ）
+  // =========================================================================
+  function getUnifiedPastelSky(blend) {
+    // 同じ明るい屋外テラス席のまま、朝→昼→午後→夕暮れ前へと淡いパステル光だけが心地よく変化
+    const palettes = [
+      { top: '#e4eff7', bot: '#f7f4ec' }, // 0: 朝
+      { top: '#e1f0f4', bot: '#f8f6ef' }, // 1: 昼
+      { top: '#f3eae4', bot: '#faf3ea' }, // 2: 午後
+      { top: '#e6e7f2', bot: '#f5efe8' }  // 3: 拡大対決（明るく見やすい淡藤クリーム色）
+    ];
+    const idx = Math.min(2, Math.floor(Math.max(0, blend)));
+    const t = Math.max(0, Math.min(1, blend - idx));
+    return {
+      top: lerpColor(palettes[idx].top, palettes[idx + 1].top, t),
+      bot: lerpColor(palettes[idx].bot, palettes[idx + 1].bot, t)
+    };
+  }
+
+  function drawUnifiedCalmBackground() {
+    const sky = getUnifiedPastelSky(state.stage === 4 ? 1.0 : state.stageBlend);
+    const skyGrad = ctx.createLinearGradient(0, -200, 0, BASE_H + 200);
+    skyGrad.addColorStop(0, sky.top);
+    skyGrad.addColorStop(1, sky.bot);
+    ctx.fillStyle = skyGrad;
+    ctx.fillRect(-600, -400, BASE_W + 1200, BASE_H + 800);
+
+    // 淡く優しいお日さまの光輪（低彩度・高明度）
+    const sunY = 105 + state.stageBlend * 22;
+    fillCircle(995, sunY, 74, 'rgba(255, 250, 228, 0.55)');
+    fillCircle(995, sunY, 46, 'rgba(255, 252, 236, 0.85)');
+
+    // ゆったり流れる白い雲（円を1つずつ独立塗りつぶししてパス欠けゼロ！）
+    state.clouds.forEach(c => {
+      ctx.save();
+      ctx.translate(c.x, c.y);
+      ctx.scale(c.s, c.s);
+      const col = 'rgba(255, 255, 255, 0.72)';
+      fillCircle(0, 4, 28, col);
+      fillCircle(28, -8, 36, col);
+      fillCircle(60, 4, 27, col);
+      fillCircle(30, 10, 26, col);
+      ctx.restore();
+    });
+
+    // 遠景の淡いパステルグリーンの丘（主線なし・低彩度・高明度）
+    ctx.fillStyle = '#e5efe4';
+    ctx.beginPath();
+    ctx.ellipse(320, 505, 560, 130, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.ellipse(920, 515, 540, 125, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = '#dce9db';
+    ctx.fillRect(-400, 495, BASE_W + 800, 90);
+
+    // ★ 指摘3：左右の木（葉の円を1つずつ独立した beginPath + arc + fill で描き、三角形の描画欠けを完全解消！）
+    [[78, 245, 1.05], [1112, 250, 0.98]].forEach(([tx, ty, ts]) => {
+      ctx.save();
+      ctx.translate(tx, ty);
+      ctx.scale(ts, ts);
+      // 幹（低彩度・明るいウォームグレーブラウン、主線なし）
+      ctx.fillStyle = '#d4c7bc';
+      roundRectPath(-18, 30, 36, 275, 8);
+      ctx.fill();
+
+      // 葉の房（1つずつ独立して塗るので三角形の欠けが一切出ない柔らかい樹冠）
+      const leafBack = '#c5dac6';
+      const leafFront = '#d1e3d2';
+      fillCircle(-52, 34, 58, leafBack);
+      fillCircle(54, 34, 58, leafBack);
+      fillCircle(-32, -24, 56, leafBack);
+      fillCircle(34, -22, 54, leafBack);
+      fillCircle(0, 12, 68, leafFront);
+      fillCircle(0, -38, 62, leafFront);
+      ctx.restore();
+    });
+
+    // 奥の淡い木製ベンチとちょこんと揺れる小鳥（主線なし・低彩度パステルで背景に馴染ませる）
+    ctx.save();
+    ctx.translate(655, 392);
+    ctx.fillStyle = '#c5cdd3';
+    ctx.fillRect(24, 68, 12, 85);
+    ctx.fillRect(226, 68, 12, 85);
+    ctx.fillStyle = '#dfd1c3';
+    for (let i = 0; i < 3; i++) {
+      roundRectPath(0, i * 21, 260, 15, 5);
+      ctx.fill();
+    }
+    ctx.fillStyle = '#d5c4b4';
+    roundRectPath(-8, 68, 276, 16, 6);
+    ctx.fill();
+
+    // ★ 拡充2：ベンチの上の青い小鳥（お皿へ応援飛行中やフィナーレ飛行中はベンチから飛び立つ！）
+    if (state.blueBird.phase === 'bench' && state.stage !== 4) {
+      const cheerHop = state.critterCheerJump > 0
+        ? -Math.abs(Math.sin((state.critterCheerJump / 0.82) * Math.PI * 2)) * 24
+        : 0;
+      const bBob = Math.sin(state.benchBird.hopPhase) * 2 + cheerHop;
+      const isPeck = state.benchBird.peckTimer < 0 && state.critterCheerJump <= 0;
+      drawCuteLittleBird(205, -13 + bBob, 1.05, -1, '#64b5f6', '#42a5f5', state.critterCheerJump > 0, isPeck ? -0.26 : 0);
+    }
+    ctx.restore();
+
+    // ★ 拡充2：5粒ごとに背景に1匹ずつ増える仲間の小鳥とリスたち！
+    drawBackgroundFriends();
+
+    // 手前の明るくすっきりした木目テーブル（低彩度・高明度のナチュラルメープル色）
+    const bounceY = state.tableHitBounce > 0 ? Math.sin(state.tableHitBounce * 50) * 5 : 0;
+    ctx.save();
+    ctx.translate(0, bounceY);
+    ctx.fillStyle = '#efe6da';
+    ctx.fillRect(-400, 558, BASE_W + 800, 320);
+    ctx.fillStyle = '#e2d5c4';
+    ctx.fillRect(-400, 558, BASE_W + 800, 12);
+
+    // テーブル奥に控えめに佇む淡いパステルマグカップ（主線なし）
+    ctx.save();
+    ctx.translate(820, 505);
+    ctx.strokeStyle = '#d8cfc6';
+    ctx.lineWidth = 6;
+    ctx.beginPath();
+    ctx.arc(24, 26, 12, -Math.PI * 0.5, Math.PI * 0.5);
+    ctx.stroke();
+    ctx.fillStyle = '#e5ddd5';
+    roundRectPath(-22, 4, 46, 50, 9);
+    ctx.fill();
+    ctx.restore();
+
+    ctx.restore();
+  }
+
+  // =========================================================================
+  // 同じテーブルの缶の周りにどんどん積み上がる手段たちの描画（濃い色と主線でくっきり！）
+  // =========================================================================
+  // ★ 拡充2：可愛い小鳥・リスの共通描画ヘルパー
+  function drawCuteLittleBird(x, y, scale, facing, bodyCol, wingCol, flapping, bodyRot = 0) {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.scale(scale * (-facing), scale); // facing=-1で左向き（標準描画が左向き）
+    ctx.rotate(bodyRot);
+
+    // 尾羽
+    ctx.fillStyle = wingCol;
+    ctx.beginPath();
+    ctx.moveTo(10, -1);
+    ctx.lineTo(21, -7);
+    ctx.lineTo(19, 2);
+    ctx.closePath();
+    ctx.fill();
+
+    // まるい胴体と頭
+    ctx.fillStyle = bodyCol;
+    ctx.strokeStyle = '#37474f';
+    ctx.lineWidth = 2.0;
+    ctx.beginPath();
+    ctx.ellipse(0, 0, 14, 11, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    fillCircle(-9, -7, 8.5, bodyCol);
+    ctx.stroke();
+
+    // お腹の明るいハイライト
+    ctx.fillStyle = 'rgba(255,255,255,0.55)';
+    ctx.beginPath();
+    ctx.ellipse(-2, 3, 9, 5.5, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // パタパタ羽ばたく翼
+    const wingAng = flapping ? Math.sin(state.time * 34) * 0.65 : Math.sin(state.time * 4.5) * 0.08;
+    ctx.save();
+    ctx.translate(1, -2);
+    ctx.rotate(wingAng);
+    ctx.fillStyle = wingCol;
+    ctx.beginPath();
+    ctx.ellipse(3, 1, 8.5, 5.2, 0.25, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
+
+    // くちばしとつぶらな瞳
+    ctx.fillStyle = '#ffb300';
+    ctx.beginPath();
+    ctx.moveTo(-16, -8);
+    ctx.lineTo(-24, -5.5);
+    ctx.lineTo(-16, -3);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    fillCircle(-11.5, -8, 2.1, '#263238');
+    fillCircle(-12.2, -8.8, 0.8, '#ffffff');
+    ctx.restore();
+  }
+
+  function drawCuteSquirrel(x, y, scale, facing, bodyCol, cheering) {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.scale(scale * facing, scale);
+
+    // ふわふわの大きな丸しっぽ
+    const tailWag = Math.sin(state.time * (cheering ? 18 : 4.2)) * 0.14;
+    ctx.save();
+    ctx.translate(-10, 4);
+    ctx.rotate(tailWag);
+    ctx.fillStyle = bodyCol;
+    ctx.strokeStyle = '#4e2c00';
+    ctx.lineWidth = 2.2;
+    ctx.beginPath();
+    ctx.arc(-8, -10, 13, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    fillCircle(-12, -18, 8, bodyCol);
+    ctx.stroke();
+    ctx.restore();
+
+    // 胴体と頭・丸耳
+    ctx.fillStyle = bodyCol;
+    ctx.strokeStyle = '#4e2c00';
+    ctx.lineWidth = 2.2;
+    ctx.beginPath();
+    ctx.ellipse(0, 2, 11, 13, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = '#fff3e0';
+    ctx.beginPath();
+    ctx.ellipse(3, 4, 6.5, 8.5, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    fillCircle(2, -14, 5, bodyCol);
+    ctx.stroke();
+    fillCircle(4, -10, 9, bodyCol);
+    ctx.stroke();
+    fillCircle(-1, -17, 4.5, bodyCol);
+    ctx.stroke();
+
+    // 目・ほっぺ・小さな手
+    fillCircle(7.5, -11, 2.0, '#261100');
+    fillCircle(10, -8, 2.4, 'rgba(255, 138, 128, 0.65)');
+    const armY = cheering ? -8 + Math.sin(state.time * 24) * 3 : -1;
+    fillCircle(9, armY, 3.8, bodyCol);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  function drawBackgroundFriends() {
+    const cheerHop = state.critterCheerJump > 0
+      ? -Math.abs(Math.sin((state.critterCheerJump / 0.82) * Math.PI * 2)) * 24
+      : 0;
+    state.bgFriends.forEach(fr => {
+      // フィナーレで空へ飛び立った小鳥はfinaleFlock側で描画
+      if (state.stage === 4 && fr.type === 'bird') return;
+      const idleBob = Math.sin(fr.hopPhase) * 2.5;
+      const y = fr.y + idleBob + cheerHop;
+      const s = fr.scale * fr.appear;
+      if (fr.type === 'bird') {
+        drawCuteLittleBird(fr.x, y - 2, s, fr.flip, fr.color, lerpColor(fr.color, '#ef6c00', 0.25), state.critterCheerJump > 0, 0);
+      } else {
+        drawCuteSquirrel(fr.x, y, s, fr.flip, fr.color, state.critterCheerJump > 0);
+      }
+    });
+  }
+
+  function drawEscalatingToolsAroundCan() {
+    if (state.stage === 4) return;
+
+    // 1. 回転台（缶の真下に登場するので缶より先に描画）
+    const turnC = getTurntablePropCircle();
+    if (turnC) drawTurntableProp(turnC.x, turnC.y, state.toolAppearScale.turntable);
+
+    // 2. 大きな扇風機（左）
+    const fanC = getFanPropCircle();
+    if (fanC) drawGiantFanProp(fanC.x, fanC.y, state.toolAppearScale.fan);
+
+    // 3. 大きな磁石（上）
+    const magC = getMagnetPropCircle();
+    if (magC) drawGiantMagnetProp(magC.x, magC.y, state.toolAppearScale.magnet);
+
+    // 4. 木槌（左下）
+    const malC = getMalletPropCircle();
+    if (malC) drawMalletProp(malC.x, malC.y, malC.r, state.toolAppearScale.mallet);
+
+    // 5. 素手で叩くバッジ（手前左下）
+    const handC = getHandPropCircle();
+    if (handC) drawHandSlapProp(handC.x, handC.y, handC.r, state.toolAppearScale.hand);
+
+    // 6. 長いスプーン（右下）
+    const spC = getSpoonPropCircle();
+    if (spC && state.spoonTimer <= 0) drawSpoonProp(spC.x, spC.y, spC.r, state.toolAppearScale.spoon);
+
+    // 7. ★ 拡充1：最後の1粒だけになったら現れる「むしめがね」アイコン（右上）
+    const mgC = getMagnifierPropCircle();
+    if (mgC) drawMagnifierProp(mgC.x, mgC.y, mgC.r, state.toolAppearScale.magnifier);
+  }
+
+  function drawMagnifierProp(x, y, r, appear) {
+    const pulse = 1 + Math.sin(state.time * 7.2) * 0.08;
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.scale(appear * pulse, appear * pulse);
+
+    // 光る注目オーラ
+    fillCircle(0, 0, r + 14, 'rgba(38, 198, 218, 0.34)');
+    drawActivePropCircleBase(0, 0, r, '#00acc1', true);
+
+    // むしめがね本体（水色キラキラレンズ＋木の持ち手）
+    ctx.save();
+    ctx.rotate(-0.25 + Math.sin(state.time * 4.5) * 0.08);
+    // 持ち手
+    ctx.fillStyle = '#8d6e63';
+    ctx.strokeStyle = '#3e2723';
+    ctx.lineWidth = 3.2;
+    roundRectPath(10, 10, 13, 32, 5);
+    ctx.save();
+    ctx.translate(14, 14);
+    ctx.rotate(-0.78);
+    roundRectPath(-6, 0, 12, 30, 5);
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
+
+    // レンズ枠と透き通る水色ガラス
+    fillCircle(-5, -6, 23, 'rgba(178, 235, 242, 0.88)');
+    ctx.lineWidth = 5;
+    ctx.strokeStyle = '#00838f';
+    ctx.stroke();
+    ctx.lineWidth = 2.5;
+    ctx.strokeStyle = '#3e2723';
+    ctx.beginPath();
+    ctx.arc(-5, -6, 25, 0, Math.PI * 2);
+    ctx.stroke();
+
+    // レンズの中のミニイタズラ粒シルエット＆ツヤ反射
+    fillCircle(-4, -5, 8.5, '#ffd54f');
+    fillCircle(-13, -14, 5.5, 'rgba(255, 255, 255, 0.92)');
+    ctx.restore();
+
+    ctx.restore();
+  }
+
+  function drawActivePropCircleBase(x, y, r, borderCol, highlightPulse) {
+    const p = highlightPulse ? 1 + Math.sin(state.time * 5.8) * 0.06 : 1;
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.scale(p, p);
+    if (highlightPulse) {
+      fillCircle(0, 0, r + 9, 'rgba(255, 224, 102, 0.36)');
+    }
+    fillCircle(0, 0, r, '#fffdf7');
+    ctx.lineWidth = 4.5;
+    ctx.strokeStyle = '#4e2c00';
+    ctx.stroke();
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = borderCol;
+    ctx.beginPath();
+    ctx.arc(0, 0, r - 5, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // 素手で叩く道具＆叩きアクション演出
+  function drawHandSlapProp(x, y, r, appear) {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.scale(appear, appear);
+    drawActivePropCircleBase(0, 0, r, '#ff8a65', !state.triedMethods[2]);
+
+    // ぷっくり可愛い素手イラスト（濃い色と主線）
+    ctx.save();
+    ctx.rotate(-0.2 + Math.sin(state.time * 4) * 0.08);
+    ctx.fillStyle = '#ffccbc';
+    ctx.strokeStyle = '#4e2c00';
+    ctx.lineWidth = 3;
+    // 手のひらと指
+    roundRectPath(-14, -6, 28, 24, 10);
+    ctx.fill();
+    ctx.stroke();
+    [[-11, -22, 7, 19], [-3, -26, 7, 23], [5, -24, 7, 21], [12, -18, 6.5, 16]].forEach(([fx, fy, fw, fh]) => {
+      roundRectPath(fx, fy, fw, fh, 3.5);
+      ctx.fill();
+      ctx.stroke();
+    });
+    // 叩く衝撃マーク
+    ctx.strokeStyle = '#ff5722';
+    ctx.lineWidth = 2.8;
+    ctx.beginPath();
+    ctx.moveTo(19, -22); ctx.lineTo(27, -28);
+    ctx.moveTo(22, -12); ctx.lineTo(31, -14);
+    ctx.stroke();
+    ctx.restore();
+    ctx.restore();
+  }
+
+  // 木槌道具
+  function drawMalletProp(x, y, r, appear) {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.scale(appear, appear);
+    drawActivePropCircleBase(0, 0, r, '#c77c43', !state.triedMethods[3]);
+
+    ctx.save();
+    const swing = state.malletAnim > 0 ? Math.sin(state.malletAnim * Math.PI * 3) * 0.7 : Math.sin(state.time * 3.2) * 0.08;
+    ctx.rotate(-0.35 + swing);
+    ctx.strokeStyle = '#4e2c00';
+    ctx.lineWidth = 3;
+    // 柄
+    ctx.fillStyle = '#ffe0b2';
+    roundRectPath(-5, -4, 10, 36, 4);
+    ctx.fill();
+    ctx.stroke();
+    // 木槌ヘッド
+    ctx.fillStyle = '#c77c43';
+    roundRectPath(-24, -26, 48, 26, 8);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = '#e6a168';
+    ctx.beginPath();
+    ctx.ellipse(-22, -13, 5, 11, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.ellipse(22, -13, 5, 11, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
+    ctx.restore();
+  }
+
+  // 長いスプーン道具
+  function drawSpoonProp(x, y, r, appear) {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.scale(appear, appear);
+    drawActivePropCircleBase(0, 0, r, '#78909c', !state.triedMethods[4]);
+
+    ctx.save();
+    ctx.rotate(0.42 + Math.sin(state.time * 3.2) * 0.09);
+    ctx.fillStyle = '#eceff1';
+    ctx.strokeStyle = '#37474f';
+    ctx.lineWidth = 3;
+    roundRectPath(-4.5, -33, 9, 44, 4);
+    ctx.fill();
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.ellipse(0, 18, 14, 19, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath();
+    ctx.ellipse(-4, 14, 3.5, 8, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+    ctx.restore();
+  }
+
+  // 大きな扇風機
+  function drawGiantFanProp(x, y, appear) {
+    const active = state.fanTimer > 0;
+    const pulse = (!state.triedMethods[5] ? 1 + Math.sin(state.time * 6) * 0.07 : 1) * appear;
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.scale(pulse, pulse);
+
+    if (!state.triedMethods[5]) {
+      fillCircle(0, -5, 76, 'rgba(41, 182, 246, 0.25)');
+    }
+
+    ctx.strokeStyle = '#263238';
+    ctx.lineWidth = 3.5;
+
+    ctx.fillStyle = '#29b6f6';
+    roundRectPath(-44, 76, 88, 22, 10);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = '#81d4fa';
+    roundRectPath(-10, 28, 20, 52, 4);
+    ctx.fill();
+    ctx.stroke();
+
+    fillCircle(0, -10, 63, 'rgba(225, 245, 254, 0.94)');
+    ctx.lineWidth = 4.5;
+    ctx.strokeStyle = '#0277bd';
+    ctx.stroke();
+
+    ctx.save();
+    ctx.translate(0, -10);
+    const bladeRot = active ? state.time * 30 : state.time * 2.5;
+    ctx.rotate(bladeRot);
+    ctx.fillStyle = '#0288d1';
+    ctx.strokeStyle = '#01579b';
+    ctx.lineWidth = 2.5;
+    for (let i = 0; i < 4; i++) {
+      ctx.rotate(Math.PI * 0.5);
+      ctx.beginPath();
+      ctx.ellipse(27, 0, 24, 13, 0.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    }
+    fillCircle(0, 0, 13, '#ffca28');
+    ctx.stroke();
+    ctx.restore();
+
+    if (active) {
+      ctx.strokeStyle = '#29b6f6';
+      ctx.lineWidth = 5;
+      ctx.lineCap = 'round';
+      for (let i = 0; i < 4; i++) {
+        const wy = -46 + i * 28;
+        const wx = 70 + ((state.time * 450 + i * 60) % 210);
+        ctx.beginPath();
+        ctx.moveTo(68, wy);
+        ctx.quadraticCurveTo(wx * 0.6 + 42, wy - 14, wx + 45, wy);
+        ctx.stroke();
+      }
+    }
+    ctx.restore();
+  }
+
+  // 大きな磁石
+  function drawGiantMagnetProp(x, y, appear) {
+    const active = state.magnetTimer > 0;
+    const pulse = (!state.triedMethods[6] ? 1 + Math.sin(state.time * 6) * 0.07 : 1) * appear;
+    ctx.save();
+    ctx.translate(x, y + (active ? Math.sin(state.time * 45) * 5 : 0));
+    const tilt = (active && state.magnetTimer < 0.7) ? 0.24 : 0;
+    ctx.rotate(tilt);
+    ctx.scale(pulse, pulse);
+
+    if (!state.triedMethods[6]) {
+      fillCircle(0, 5, 72, 'rgba(255, 82, 82, 0.24)');
+    }
+
+    // 黒い外縁を先に描いて主線をくっきりさせる
+    ctx.lineCap = 'butt';
+    ctx.lineWidth = 32;
+    ctx.strokeStyle = '#3b1d00';
+    ctx.beginPath();
+    ctx.arc(0, -14, 41, Math.PI, 0, false);
+    ctx.lineTo(41, 35);
+    ctx.moveTo(-41, -14);
+    ctx.lineTo(-41, 35);
+    ctx.stroke();
+
+    ctx.lineWidth = 24;
+    ctx.strokeStyle = '#ff5252';
+    ctx.beginPath();
+    ctx.arc(0, -14, 41, Math.PI, 0, false);
+    ctx.lineTo(41, 33);
+    ctx.moveTo(-41, -14);
+    ctx.lineTo(-41, 33);
+    ctx.stroke();
+
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = '#3b1d00';
+    ctx.fillStyle = '#42a5f5';
+    ctx.fillRect(-53, 13, 24, 15);
+    ctx.strokeRect(-53, 13, 24, 15);
+
+    ctx.fillStyle = '#eceff1';
+    ctx.fillRect(-53, 28, 24, 14);
+    ctx.strokeRect(-53, 28, 24, 14);
+    ctx.fillRect(29, 28, 24, 14);
+    ctx.strokeRect(29, 28, 24, 14);
+
+    if (active) {
+      ctx.strokeStyle = '#ffb300';
+      ctx.lineWidth = 4.5;
+      [-36, 0, 36].forEach((lx, idx) => {
+        ctx.beginPath();
+        ctx.moveTo(lx, 48);
+        ctx.lineTo(lx - 10 + idx * 5, 80);
+        ctx.lineTo(lx + 12, 106);
+        ctx.lineTo(lx - 4, 136);
+        ctx.stroke();
+      });
+    }
+    ctx.restore();
+  }
+
+  // 回転ターンテーブル
+  function drawTurntableProp(x, y, appear) {
+    const active = state.turntableTimer > 0;
+    const pulse = (!state.triedMethods[7] ? 1 + Math.sin(state.time * 6) * 0.07 : 1) * appear;
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.scale(pulse, pulse);
+
+    if (!state.triedMethods[7]) {
+      ctx.fillStyle = 'rgba(255, 193, 7, 0.28)';
+      ctx.beginPath();
+      ctx.ellipse(0, 4, 154, 44, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    ctx.fillStyle = '#ffb300';
+    ctx.beginPath();
+    ctx.ellipse(0, 12, 140, 35, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.lineWidth = 4;
+    ctx.strokeStyle = '#3b1d00';
+    ctx.stroke();
+
+    ctx.fillStyle = '#ffe082';
+    ctx.beginPath();
+    ctx.ellipse(0, 0, 128, 29, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    const spin = active ? state.turntableSpin : state.time * 1.6;
+    for (let i = 0; i < 8; i++) {
+      const a = spin + (i * Math.PI) / 4;
+      const sx = Math.cos(a) * 98;
+      const sy = Math.sin(a) * 20;
+      fillCircle(sx, sy, 8, i % 2 === 0 ? '#e65100' : '#ffffff');
+    }
+
+    if (active) {
+      ctx.strokeStyle = '#ffa000';
+      ctx.lineWidth = 4.5;
+      ctx.beginPath();
+      ctx.ellipse(0, -16, 156, 36, 0, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  // 素手・木槌を発動した瞬間に缶のすぐ横へ飛び込むアクションエフェクト描画
+  function drawCanHitActionOverlays() {
+    const { w } = getCanDimensions();
+    if (state.handSlapAnim > 0) {
+      const p = state.handSlapAnim / 0.55;
+      const slapX = state.canX - w * 0.52 - Math.sin(p * Math.PI * 2) * 18;
+      const slapY = state.canY + 25;
+      ctx.save();
+      ctx.translate(slapX, slapY);
+      ctx.rotate(0.45);
+      ctx.scale(1.35, 1.35);
+      ctx.fillStyle = '#ffccbc';
+      ctx.strokeStyle = '#3b1d00';
+      ctx.lineWidth = 3;
+      roundRectPath(-14, -6, 28, 24, 10);
+      ctx.fill();
+      ctx.stroke();
+      [[-11, -22, 7, 19], [-3, -26, 7, 23], [5, -24, 7, 21], [12, -18, 6.5, 16]].forEach(([fx, fy, fw, fh]) => {
+        roundRectPath(fx, fy, fw, fh, 3.5);
+        ctx.fill();
+        ctx.stroke();
+      });
+      ctx.restore();
+    }
+
+    if (state.malletAnim > 0) {
+      const p = 1 - state.malletAnim / 0.65;
+      const hitAngle = p < 0.35 ? (-0.9 + (p / 0.35) * 1.45) : (0.55 - ((p - 0.35) / 0.65) * 0.8);
+      ctx.save();
+      ctx.translate(state.canX - w * 0.68, state.canY + 45);
+      ctx.rotate(hitAngle);
+      ctx.scale(1.45, 1.45);
+      ctx.strokeStyle = '#3b1d00';
+      ctx.lineWidth = 3;
+      ctx.fillStyle = '#ffe0b2';
+      roundRectPath(-6, -10, 12, 54, 5);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#c77c43';
+      roundRectPath(-28, -38, 56, 30, 9);
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  // =========================================================================
+  // 指摘2＆3：残像＋小さめ断面窓＋外周のトウモロコシ帯ラベル＋目盛り線なし＋傾きで波打つ液面＋金属ハイライト
+  // =========================================================================
+  function drawCanAfterimages() {
+    state.canAfterimages.forEach(img => {
+      const w = 244 * img.scale;
+      const h = 358 * img.scale;
+      ctx.save();
+      ctx.translate(img.x, img.y);
+      ctx.rotate(img.angle);
+      ctx.scale(img.sx, img.sy);
+      ctx.globalAlpha = Math.max(0, img.alpha);
+
+      roundRectPath(-w * 0.5, -h * 0.5, w, h, 22 * img.scale);
+      ctx.fillStyle = '#ffd54f';
+      ctx.fill();
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = '#ff9800';
+      ctx.stroke();
+      ctx.restore();
+    });
+  }
+
+  // 外周ラベル用の可愛いミニとうもろこしイラスト（文字なし）
+  function drawLabelCornMotif(x, y, s, rot = 0) {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.rotate(rot);
+    ctx.scale(s, s);
+    // 緑の葉っぱ（左右）
+    ctx.fillStyle = '#43a047';
+    ctx.beginPath();
+    ctx.ellipse(-8, 4, 11, 5.5, -0.55, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.ellipse(8, 4, 11, 5.5, 0.55, 0, Math.PI * 2);
+    ctx.fill();
+    // 黄金のトウモロコシの実
+    ctx.fillStyle = '#ffd54f';
+    ctx.strokeStyle = '#b26500';
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.ellipse(0, -2, 7.5, 13, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    // 粒の格子ライン
+    ctx.strokeStyle = '#e68a00';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(-5, -5); ctx.lineTo(5, -5);
+    ctx.moveTo(-6, 0);  ctx.lineTo(6, 0);
+    ctx.moveTo(-5, 5);  ctx.lineTo(5, 5);
+    ctx.moveTo(0, -12); ctx.lineTo(0, 9);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  function drawBandageStrip(x, y, rot, scale, color) {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.rotate(rot);
+    ctx.scale(scale, scale);
+    ctx.fillStyle = color;
+    ctx.strokeStyle = '#5d4037';
+    ctx.lineWidth = 2.0;
+    roundRectPath(-19, -7.5, 38, 15, 7);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.78)';
+    roundRectPath(-7, -6, 14, 12, 3);
+    ctx.fill();
+    ctx.fillStyle = 'rgba(93, 64, 55, 0.45)';
+    [[-12, -2.5], [-12, 2.5], [12, -2.5], [12, 2.5]].forEach(([dx, dy]) => {
+      fillCircle(dx, dy, 1.3);
+    });
+    ctx.restore();
+  }
+
+  function drawCanDentMark(x, y, scale) {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.scale(scale, scale);
+    ctx.fillStyle = 'rgba(110, 62, 0, 0.34)';
+    ctx.beginPath();
+    ctx.ellipse(0, 0, 15, 11, -0.2, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#6d3b00';
+    ctx.lineWidth = 2.4;
+    ctx.beginPath();
+    ctx.arc(0, 0, 12, Math.PI * 0.85, Math.PI * 1.85);
+    ctx.stroke();
+    ctx.strokeStyle = 'rgba(255, 250, 210, 0.85)';
+    ctx.lineWidth = 2.0;
+    ctx.beginPath();
+    ctx.arc(1, 2, 11, -0.1, Math.PI * 0.75);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  function drawCanScratchMark(x, y, rot, scale) {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.rotate(rot);
+    ctx.scale(scale, scale);
+    [-6, 0, 6].forEach((off, idx) => {
+      const len = idx === 1 ? 15 : 11;
+      ctx.strokeStyle = '#546e7a';
+      ctx.lineWidth = 2.6;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(-len, off - 3);
+      ctx.lineTo(len, off + 3);
+      ctx.stroke();
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 1.3;
+      ctx.beginPath();
+      ctx.moveTo(-len + 1, off - 1.5);
+      ctx.lineTo(len - 1, off + 4.2);
+      ctx.stroke();
+    });
+    ctx.restore();
+  }
+
+  function drawAccumulatedCanTraces(hw, hh, cs) {
+    if (state.canTraces.length === 0) return;
+    // 断面窓（±0.62*hw, ±0.54*hh）を避けた缶外装の8か所に、へこみ・擦り傷・ばんそうこうが残る！
+    const specs = [
+      { x: -hw * 0.80, y:  hh * 0.22, kind: 'dent_band', rot: -0.35, col: '#ffccbc' }, // 0: 手
+      { x: -hw * 0.78, y: -hh * 0.24, kind: 'cross_dent', rot: 0.42, col: '#ffe082' }, // 1: 木槌
+      { x:  hw * 0.80, y:  hh * 0.05, kind: 'scratch',    rot: -0.55, col: '#cfd8dc' }, // 2: スプーン
+      { x: -hw * 0.56, y: -hh * 0.64, kind: 'band_scuff', rot: -0.18, col: '#81d4fa' }, // 3: 扇風機
+      { x:  hw * 0.78, y: -hh * 0.28, kind: 'band_scuff', rot: 0.48,  col: '#fff59d' }, // 4: 磁石
+      { x:  hw * 0.62, y:  hh * 0.64, kind: 'dent_band',  rot: -0.22, col: '#f48fb1' }, // 5: 回転台
+      { x: -hw * 0.56, y:  hh * 0.64, kind: 'scratch',    rot: 0.35,  col: '#a5d6a7' }, // 6: 追加痕跡
+      { x:  hw * 0.54, y: -hh * 0.64, kind: 'dent_band',  rot: 0.25,  col: '#ffab91' }  // 7: 追加痕跡
+    ];
+    state.canTraces.forEach(tr => {
+      const sp = specs[tr.id % specs.length];
+      const s = cs * tr.pop * 0.88;
+      if (sp.kind === 'dent_band') {
+        drawCanDentMark(sp.x, sp.y - 4 * cs, s);
+        drawBandageStrip(sp.x, sp.y + 4 * cs, sp.rot, s * 0.92, sp.col);
+      } else if (sp.kind === 'cross_dent') {
+        drawCanDentMark(sp.x, sp.y, s * 1.08);
+        drawBandageStrip(sp.x, sp.y, 0.55, s * 0.82, sp.col);
+        drawBandageStrip(sp.x, sp.y, -0.55, s * 0.82, '#ffab91');
+      } else if (sp.kind === 'scratch') {
+        drawCanScratchMark(sp.x, sp.y, sp.rot, s);
+      } else {
+        drawCanScratchMark(sp.x, sp.y - 5 * cs, sp.rot, s * 0.85);
+        drawBandageStrip(sp.x, sp.y + 4 * cs, sp.rot, s * 0.88, sp.col);
+      }
+    });
+  }
+
+  function drawSoupCan() {
+    // まず背後にドラッグ残像を描画
+    drawCanAfterimages();
+
+    const { w, h } = getCanDimensions();
+    const hw = w * 0.5;
+    const hh = h * 0.5;
+    const swirl = state.swirlEnergy;
+
+    ctx.save();
+    ctx.translate(state.canX, state.canY);
+    ctx.rotate(state.canAngle);
+    ctx.scale(state.canSquashX, state.canSquashY);
+
+    if (state.turntableTimer > 0) {
+      const wobbleScale = 0.86 + 0.14 * Math.cos(state.turntableSpin * 1.5);
+      ctx.scale(wobbleScale, 1);
+    }
+
+    // 振っているときのシャカシャカ揺れエコー線
+    if (state.shakeRingAlpha > 0.05) {
+      ctx.save();
+      ctx.strokeStyle = `rgba(255, 193, 7, ${state.shakeRingAlpha * 0.85})`;
+      ctx.lineWidth = 5;
+      ctx.lineCap = 'round';
+      for (let r = 1; r <= 2; r++) {
+        const off = (16 + r * 14) * state.canScale;
+        ctx.beginPath();
+        ctx.arc(-hw - off * 0.3, 0, hh * 0.52, Math.PI * 0.72, Math.PI * 1.28);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.arc(hw + off * 0.3, 0, hh * 0.52, -Math.PI * 0.28, Math.PI * 0.28);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    // テーブル上の缶の落ち影
+    ctx.fillStyle = 'rgba(60, 40, 20, 0.16)';
+    ctx.beginPath();
+    ctx.ellipse(6, hh + 14, hw * 0.90, 16 * state.canScale, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // -----------------------------------------------------------------
+    // 1. 缶の外装と「トウモロコシの絵の帯ラベル」
+    // -----------------------------------------------------------------
+    ctx.save();
+    roundRectPath(-hw, -hh, w, h, 22 * state.canScale);
+    ctx.clip();
+
+    // 缶全体の立体円筒グラデーション（濃いめの黄金イエロー＆金属反射感）
+    const outerGrad = ctx.createLinearGradient(-hw, 0, hw, 0);
+    outerGrad.addColorStop(0, '#d98c14');
+    outerGrad.addColorStop(0.18, '#ffd95e');
+    outerGrad.addColorStop(0.32, '#fff0a8');
+    outerGrad.addColorStop(0.72, '#ffc635');
+    outerGrad.addColorStop(1, '#bd740c');
+    ctx.fillStyle = outerGrad;
+    ctx.fillRect(-hw, -hh, w, h);
+
+    // 上下の鮮やかな赤オレンジ縁取りリボン
+    ctx.fillStyle = '#d84315';
+    ctx.fillRect(-hw, -hh, w, h * 0.085);
+    ctx.fillRect(-hw, hh - h * 0.085, w, h * 0.085);
+
+    // ★ 指摘3：外周の上下にしっかり残した「トウモロコシの絵の帯ラベル」！
+    // 上の帯ラベル（クリーム色の帯にトウモロコシの絵が並ぶ）
+    const topBandY = -hh + h * 0.085;
+    const bandH = h * 0.135;
+    ctx.fillStyle = 'rgba(255, 249, 224, 0.92)';
+    ctx.fillRect(-hw, topBandY, w, bandH);
+    ctx.strokeStyle = '#e65100';
+    ctx.lineWidth = 2.5 * state.canScale;
+    ctx.beginPath();
+    ctx.moveTo(-hw, topBandY); ctx.lineTo(hw, topBandY);
+    ctx.moveTo(-hw, topBandY + bandH); ctx.lineTo(hw, topBandY + bandH);
+    ctx.stroke();
+
+    // 下の帯ラベル
+    const botBandY = hh - h * 0.085 - bandH * 0.92;
+    ctx.fillStyle = 'rgba(255, 249, 224, 0.92)';
+    ctx.fillRect(-hw, botBandY, w, bandH * 0.92);
+    ctx.beginPath();
+    ctx.moveTo(-hw, botBandY); ctx.lineTo(hw, botBandY);
+    ctx.moveTo(-hw, botBandY + bandH * 0.92); ctx.lineTo(hw, botBandY + bandH * 0.92);
+    ctx.stroke();
+
+    // 上下の帯ラベルに並ぶ可愛いトウモロコシの絵（5個ずつ）
+    for (let c = -2; c <= 2; c++) {
+      const cx = c * (w * 0.19);
+      drawLabelCornMotif(cx, topBandY + bandH * 0.52, 1.05 * state.canScale, c * 0.06);
+      drawLabelCornMotif(cx, botBandY + bandH * 0.48, 0.95 * state.canScale, -c * 0.06);
+    }
+
+    // 左右外周の粒ドット飾り模様（断面窓の両脇にもラベルらしさを残す）
+    for (let r = 0; r < 5; r++) {
+      const dy = -h * 0.16 + r * (h * 0.085);
+      fillCircle(-hw + w * 0.09, dy, 5.5 * state.canScale, '#ffb300');
+      fillCircle(hw - w * 0.09, dy, 5.5 * state.canScale, '#ffb300');
+    }
+
+    // 缶外装のシャープな円筒縦ハイライト（金属缶の上質なツヤ）
+    const canGloss = ctx.createLinearGradient(-hw * 0.65, 0, -hw * 0.32, 0);
+    canGloss.addColorStop(0, 'rgba(255,255,255,0)');
+    canGloss.addColorStop(0.5, 'rgba(255,255,255,0.36)');
+    canGloss.addColorStop(1, 'rgba(255,255,255,0)');
+    ctx.fillStyle = canGloss;
+    ctx.fillRect(-hw * 0.65, -hh, hw * 0.35, h);
+
+    // -----------------------------------------------------------------
+    // 2. 指摘3：少し小さく整えた断面窓（外周ラベルを残し、目盛り線なし、金属ハイライト＆波打つ液面）
+    // -----------------------------------------------------------------
+    const winW = w * 0.62;
+    const winH = h * 0.54;
+    const winX = -winW * 0.5;
+    const winY = -winH * 0.48;
+
+    ctx.save();
+    roundRectPath(winX, winY, winW, winH, 18 * state.canScale);
+    ctx.clip();
+
+    // 缶内側のリアルなアルミ金属グラデーション＋斜め＆縦の金属ハイライト
+    const metalGrad = ctx.createLinearGradient(winX, 0, winX + winW, 0);
+    metalGrad.addColorStop(0, '#808b94');
+    metalGrad.addColorStop(0.20, '#cfd8dc');
+    metalGrad.addColorStop(0.36, '#ffffff');
+    metalGrad.addColorStop(0.52, '#dfe6ea');
+    metalGrad.addColorStop(0.80, '#b0bec5');
+    metalGrad.addColorStop(1, '#78838c');
+    ctx.fillStyle = metalGrad;
+    ctx.fillRect(winX, winY, winW, winH);
+
+    // 缶内壁の金属補強リブ（横方向の立体プレス溝）
+    for (let r = -2; r <= 2; r++) {
+      const ry = (winY + winH * 0.5) + r * (winH * 0.18);
+      ctx.fillStyle = 'rgba(55, 71, 79, 0.24)';
+      ctx.fillRect(winX, ry - 3.5 * state.canScale, winW, 3.5 * state.canScale);
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.68)';
+      ctx.fillRect(winX, ry, winW, 3 * state.canScale);
+    }
+
+    // くっきりした金属スペキュラ（縦の光沢帯＋斜めのキラリ反射）
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.42)';
+    ctx.fillRect(winX + winW * 0.22, winY, winW * 0.10, winH);
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.18)';
+    ctx.fillRect(winX + winW * 0.36, winY, winW * 0.04, winH);
+
+    // ★ 指摘3：缶の傾きや振りでダイナミックに波打つスープ液面（二層波＋クリーム色の液面ハイライト、目盛り線なし！）
+    const baseTopY = winY + winH * (1 - state.soupDisplayLevel);
+    const vortexWallClimb = swirl * (baseTopY - (winY + 8 * state.canScale)) * 0.90;
+    const waveAmp = (5.0 + swirl * 13 + Math.abs(state.sloshVel) * 2.2) * state.canScale;
+
+    // 奥側の波（少し濃い黄金ポタージュ色で液面の奥行きを表現）
+    ctx.fillStyle = 'rgba(235, 174, 42, 0.88)';
+    ctx.beginPath();
+    ctx.moveTo(winX - 20, winY + winH + 20);
+    for (let sx = winX - 8; sx <= winX + winW + 8; sx += 8) {
+      const normX = Math.max(0, Math.min(1, (sx - winX) / winW));
+      const centeredX = sx - (winX + winW * 0.5);
+      const distFromCenter = Math.abs(normX - 0.5) * 2;
+      const wallLift = vortexWallClimb * (0.45 + 0.55 * distFromCenter * distFromCenter);
+      const sloshY = state.sloshTilt * centeredX * 0.72;
+      const rippleY = Math.sin(normX * Math.PI * 2.5 - state.wavePhase * 0.85 + 1.2) * waveAmp * 0.85;
+      ctx.lineTo(sx, baseTopY - wallLift + sloshY + rippleY - 5 * state.canScale);
+    }
+    ctx.lineTo(winX + winW + 20, winY + winH + 20);
+    ctx.closePath();
+    ctx.fill();
+
+    // 手前側のメインスープ波
+    const soupGrad = ctx.createLinearGradient(0, winY, 0, winY + winH);
+    soupGrad.addColorStop(0, 'rgba(255, 232, 128, 0.92)');
+    soupGrad.addColorStop(1, 'rgba(242, 185, 52, 0.96)');
+    ctx.fillStyle = soupGrad;
+
+    const surfacePoints = [];
+    ctx.beginPath();
+    ctx.moveTo(winX - 20, winY + winH + 20);
+    for (let sx = winX - 8; sx <= winX + winW + 8; sx += 7) {
+      const normX = Math.max(0, Math.min(1, (sx - winX) / winW));
+      const centeredX = sx - (winX + winW * 0.5);
+      const distFromCenter = Math.abs(normX - 0.5) * 2;
+      const wallLift = vortexWallClimb * (0.45 + 0.55 * distFromCenter * distFromCenter);
+      const sloshY = state.sloshTilt * centeredX * 0.82;
+      const rippleY =
+        Math.sin(normX * Math.PI * 3 + state.wavePhase) * waveAmp +
+        Math.cos(normX * Math.PI * 5 - state.wavePhase * 1.3) * (waveAmp * 0.32);
+      const wy = baseTopY - wallLift + sloshY + rippleY;
+      surfacePoints.push({ x: sx, y: wy });
+      ctx.lineTo(sx, wy);
+    }
+    ctx.lineTo(winX + winW + 20, winY + winH + 20);
+    ctx.closePath();
+    ctx.fill();
+
+    // 液面のツヤめくクリーム色メニスカス縁ライン
+    ctx.strokeStyle = 'rgba(255, 253, 232, 0.95)';
+    ctx.lineWidth = 3.5 * state.canScale;
+    ctx.beginPath();
+    surfacePoints.forEach((pt, i) => {
+      if (i === 0) ctx.moveTo(pt.x, pt.y);
+      else ctx.lineTo(pt.x, pt.y);
+    });
+    ctx.stroke();
+
+    // 渦巻きリボン（振ったときに下から上までくっきり見える竜巻リング）
+    if (swirl > 0.05) {
+      ctx.save();
+      const alpha = Math.min(0.92, 0.25 + swirl * 0.85);
+      ctx.strokeStyle = `rgba(255, 254, 238, ${alpha})`;
+      ctx.lineCap = 'round';
+
+      const topVortexY = baseTopY - vortexWallClimb + 10 * state.canScale;
+      const botVortexY = winY + winH - 14 * state.canScale;
+      const spanY = Math.max(45, botVortexY - topVortexY);
+
+      for (let r = 0; r < 5; r++) {
+        const frac = r / 4;
+        const ry = topVortexY + spanY * frac;
+        const rw = winW * (0.44 - frac * 0.20) * (0.65 + swirl * 0.35);
+        const startA = state.swirlPhase + r * 0.95;
+        ctx.lineWidth = (4.0 - frac * 1.3 + swirl * 1.4) * state.canScale;
+        ctx.beginPath();
+        ctx.ellipse(
+          winX + winW * 0.5 + Math.sin(state.swirlPhase + r) * 5,
+          ry,
+          rw,
+          10 * state.canScale,
+          0,
+          startA,
+          startA + Math.PI * 1.5
+        );
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    // 缶内のコーン粒描画（最後の1粒がフチしがみつき／急ブレーキ舌出し中は後でクリップ外に大きく描く）
+    const sortedKernels = [...state.kernelsInCan].sort((a, b) => a.depthZ - b.depthZ);
+    const kernelBaseR = 14.2 * state.canScale;
+    const centerWinX = winX + winW * 0.5;
+    const centerWinY = winY + winH * 0.5;
+
+    sortedKernels.forEach(k => {
+      if (k.isLast && state.lastReactionTimer > 0.22) {
+        return; // クリップ外の上フチ／飲み口で専用リアクションを大きく見せる！
+      }
+
+      const kx = centerWinX + k.lx * (winW * 0.5);
+      const ky = centerWinY + k.ly * (winH * 0.5);
+      const depthScale = swirl > 0.08 ? (1.0 + k.depthZ * 0.14 * swirl) : 1.0;
+
+      if (swirl > 0.15) {
+        const tailDir = -state.swirlDir * Math.cos(k.orbitPhase);
+        ctx.save();
+        ctx.strokeStyle = `rgba(255, 248, 190, ${Math.min(0.75, swirl * 0.8)})`;
+        ctx.lineWidth = 5.5 * state.canScale * depthScale;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(kx, ky);
+        ctx.quadraticCurveTo(
+          kx + tailDir * 16 * state.canScale,
+          ky + 9 * state.canScale,
+          kx + tailDir * 28 * state.canScale,
+          ky + 19 * state.canScale
+        );
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      const faceMode = (k.isLast && state.readyForFinalPop) ? 'dizzy' : 'smug';
+      drawCornKernel(kx, ky, kernelBaseR * k.sizeScale * depthScale, k.rot, k.isLast, { mode: faceMode });
+
+      // 最後の1粒のシャボン泡バリア
+      if (k.isLast && state.lastKernelMode === 'bubble_hide' && state.lastKernelBubbleR > 0) {
+        const br = state.lastKernelBubbleR * state.canScale;
+        ctx.save();
+        fillCircle(kx, ky, br, 'rgba(255, 255, 245, 0.36)');
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.95)';
+        ctx.lineWidth = 3 * state.canScale;
+        ctx.stroke();
+        fillCircle(kx - br * 0.35, ky - br * 0.35, br * 0.18, '#ffffff');
+        ctx.restore();
+      }
+
+      // 目を回しているときのくるくる星
+      if (k.isLast && state.readyForFinalPop) {
+        ctx.save();
+        ctx.fillStyle = '#fff176';
+        for (let s = 0; s < 3; s++) {
+          const sa = k.dizzyAngle + (s * Math.PI * 2) / 3;
+          const sx = kx + Math.cos(sa) * 26 * state.canScale;
+          const sy = ky - 24 * state.canScale + Math.sin(sa) * 7 * state.canScale;
+          drawStar(sx, sy, 7 * state.canScale, 5, 0.45, sa);
+        }
+        ctx.restore();
+      }
+    });
+
+    // スープの中のぷくぷく気泡
+    state.soupBubbles.forEach(b => {
+      const topLim = baseTopY - vortexWallClimb * 0.5;
+      const bx = centerWinX + b.lx * (winW * 0.44) + Math.sin(state.time * 3.5 + b.wobble) * (4 + swirl * 14);
+      const by = topLim + (winY + winH - topLim) * b.ly;
+      if (by > topLim + 5) {
+        fillCircle(bx, by, b.r * state.canScale, 'rgba(255, 253, 235, 0.68)');
+      }
+    });
+
+    // スプーンかき混ぜ中の缶内スプーン
+    if (state.spoonTimer > 0) {
+      const stirX = centerWinX + Math.sin(state.time * 16) * (winW * 0.28);
+      ctx.save();
+      ctx.translate(stirX, winY + winH * 0.44);
+      ctx.rotate(Math.sin(state.time * 16) * 0.24);
+      ctx.fillStyle = '#eceff1';
+      ctx.strokeStyle = '#37474f';
+      ctx.lineWidth = 2.5 * state.canScale;
+      roundRectPath(-5 * state.canScale, -winH * 0.85, 10 * state.canScale, winH * 1.0, 4);
+      ctx.fill();
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.ellipse(0, winH * 0.18, 16 * state.canScale, 22 * state.canScale, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    ctx.restore(); // 断面窓の内部clip解除
+
+    // 断面窓の立体カット金属フレーム（シルバーの厚み縁＋白い金属ハイライト）
+    roundRectPath(winX, winY, winW, winH, 18 * state.canScale);
+    ctx.lineWidth = 6.5 * state.canScale;
+    ctx.strokeStyle = '#607d8b';
+    ctx.stroke();
+    ctx.lineWidth = 3.2 * state.canScale;
+    ctx.strokeStyle = '#eceff1';
+    ctx.stroke();
+
+    // ★ 拡充3：手段を使うたびに缶に1つずつ残って溜まる痕跡（へこみ・擦り傷・ばんそうこう）！
+    drawAccumulatedCanTraces(hw, hh, state.canScale);
+
+    ctx.restore(); // 缶外装clip解除
+
+    // 缶本体のくっきりした外郭主線（背景から気持ちよく浮き立つ！）
+    roundRectPath(-hw, -hh, w, h, 22 * state.canScale);
+    ctx.lineWidth = 4 * state.canScale;
+    ctx.strokeStyle = '#4e2a00';
+    ctx.stroke();
+
+    // -----------------------------------------------------------------
+    // 3. 上下金属リム・金属ハイライト・飲み口・プルタブの詳細描画
+    // -----------------------------------------------------------------
+    const rimGrad = ctx.createLinearGradient(-hw, 0, hw, 0);
+    rimGrad.addColorStop(0, '#78909c');
+    rimGrad.addColorStop(0.28, '#ffffff');
+    rimGrad.addColorStop(0.55, '#cfd8dc');
+    rimGrad.addColorStop(0.82, '#eceff1');
+    rimGrad.addColorStop(1, '#607d8b');
+
+    ctx.fillStyle = rimGrad;
+    roundRectPath(-hw - 5 * state.canScale, hh - 8 * state.canScale, w + 10 * state.canScale, 15 * state.canScale, 7 * state.canScale);
+    ctx.fill();
+    ctx.strokeStyle = '#37474f';
+    ctx.lineWidth = 2.5 * state.canScale;
+    ctx.stroke();
+
+    // 上蓋と飲み口・プルタブ
+    ctx.save();
+    ctx.translate(0, -hh);
+    ctx.fillStyle = rimGrad;
+    ctx.beginPath();
+    ctx.ellipse(0, 0, hw + 6 * state.canScale, 23 * state.canScale, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#37474f';
+    ctx.lineWidth = 2.8 * state.canScale;
+    ctx.stroke();
+
+    ctx.fillStyle = '#cfd8dc';
+    ctx.beginPath();
+    ctx.ellipse(0, 1 * state.canScale, hw * 0.90, 16.5 * state.canScale, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#78909c';
+    ctx.lineWidth = 1.8 * state.canScale;
+    ctx.stroke();
+
+    // 上蓋のキラリと光る金属スペキュラ円弧
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 2.6 * state.canScale;
+    ctx.beginPath();
+    ctx.ellipse(0, 1 * state.canScale, hw * 0.82, 13.5 * state.canScale, 0, Math.PI * 1.08, Math.PI * 1.68);
+    ctx.stroke();
+
+    // 飲み口穴（右側）
+    ctx.fillStyle = '#2d1a12';
+    ctx.beginPath();
+    ctx.ellipse(hw * 0.42, 1 * state.canScale, hw * 0.29, 10.5 * state.canScale, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#b0bec5';
+    ctx.beginPath();
+    ctx.ellipse(hw * 0.34, 4 * state.canScale, hw * 0.16, 4.8 * state.canScale, 0.2, 0, Math.PI);
+    ctx.fill();
+
+    // プルタブ
+    ctx.save();
+    ctx.translate(-hw * 0.16, 0);
+    ctx.fillStyle = '#eceff1';
+    ctx.strokeStyle = '#455a64';
+    ctx.lineWidth = 2.2 * state.canScale;
+    roundRectPath(-36 * state.canScale, -8.5 * state.canScale, 55 * state.canScale, 17 * state.canScale, 7 * state.canScale);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = '#b0bec5';
+    ctx.beginPath();
+    ctx.ellipse(-19 * state.canScale, 0, 10.5 * state.canScale, 5.2 * state.canScale, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 1.8 * state.canScale;
+    ctx.beginPath();
+    ctx.moveTo(-5 * state.canScale, -4.5 * state.canScale);
+    ctx.lineTo(11 * state.canScale, -4.5 * state.canScale);
+    ctx.stroke();
+
+    fillCircle(12 * state.canScale, 0, 5 * state.canScale, '#cfd8dc');
+    ctx.strokeStyle = '#455a64';
+    ctx.stroke();
+    ctx.restore();
+
+    if (state.jamFlash > 0) {
+      ctx.save();
+      ctx.translate(hw * 0.54, -20 * state.canScale);
+      ctx.strokeStyle = '#ff5252';
+      ctx.lineWidth = 4.5;
+      for (let j = 0; j < 3; j++) {
+        const ja = -1.1 + j * 0.55;
+        ctx.beginPath();
+        ctx.moveTo(Math.cos(ja) * 15, Math.sin(ja) * 15);
+        ctx.lineTo(Math.cos(ja) * 32, Math.sin(ja) * 32);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+    ctx.restore(); // 上蓋終了
+
+    // =================================================================
+    // ★ 指摘1：最後の1粒の「フチしがみつき」＆「飲み口直前の急ブレーキ＋舌出し」特大描画！
+    // クリップ外に描くので、小さな両手でフチを掴む姿やあっかんべーの舌が100%くっきり読める！
+    // =================================================================
+    const hasLastInCan = state.kernelsInCan.some(k => k.isLast && !k.rushToMouth);
+    if (hasLastInCan && state.lastReactionTimer > 0.22) {
+      const bigR = 14.2 * 1.52 * state.canScale;
+      if (state.lastReactionType === 'cling') {
+        // 断面窓の上の金属フチ（または飲み口下のフチ）に小さな両手をかけて必死にしがみつく！
+        const clingX = winX + winW * 0.68;
+        const clingY = winY + bigR * 0.92;
+        drawCornKernel(clingX, clingY, bigR, -state.canAngle * 0.35, true, { mode: 'cling' });
+      } else {
+        // 飲み口の直前で「キキーッ！」と急ブレーキしてピンクの舌を出す！
+        const brakeX = hw * 0.38;
+        const brakeY = -hh + 18 * state.canScale;
+        // 急ブレーキの衝撃スパーク線
+        ctx.save();
+        ctx.strokeStyle = '#ff5722';
+        ctx.lineWidth = 4 * state.canScale;
+        ctx.lineCap = 'round';
+        for (let b = 0; b < 4; b++) {
+          const ba = -0.7 + b * 0.42;
+          ctx.beginPath();
+          ctx.moveTo(brakeX + Math.cos(ba) * (bigR + 8), brakeY + Math.sin(ba) * (bigR + 8));
+          ctx.lineTo(brakeX + Math.cos(ba) * (bigR + 24), brakeY + Math.sin(ba) * (bigR + 24));
+          ctx.stroke();
+        }
+        ctx.restore();
+        drawCornKernel(brakeX, brakeY, bigR, -state.canAngle * 0.55, true, { mode: 'tongue' });
+      }
+    }
+
+    ctx.restore(); // 缶全体終了
+
+    // 素手・木槌のヒット瞬間オーバーレイ
+    drawCanHitActionOverlays();
+
+    // 「のむ」で傾けたときに飲み口から出るスープのしぶきアーチ
+    if (state.drinkAnim > 0.28 && state.pourStreamAlpha > 0.05) {
+      const mouth = getCanMouthWorldPos();
+      const plate = getPlatePos();
+      ctx.save();
+      ctx.globalAlpha = Math.min(0.82, state.pourStreamAlpha);
+      ctx.strokeStyle = '#ffd54f';
+      ctx.lineWidth = 12 * state.canScale;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(mouth.x, mouth.y);
+      ctx.quadraticCurveTo(mouth.x + 85, mouth.y - 45, Math.min(plate.x - 40, mouth.x + 165), mouth.y + 30);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // 飲み口から常時立ち上るふんわり湯気（円1つずつ描画）
+    const mouth = getCanMouthWorldPos();
+    ctx.save();
+    state.steams.forEach(st => {
+      const p = st.y / 130;
+      const alpha = Math.sin(p * Math.PI) * 0.42;
+      const sx = mouth.x - 8 + st.xOff + Math.sin(state.time * 2.4 + st.phase) * 15;
+      const sy = mouth.y - 14 - st.y;
+      fillCircle(sx, sy, st.size * (0.7 + p * 0.8), `rgba(255, 255, 255, ${alpha})`);
+    });
+    ctx.restore();
+  }
+
+  // =========================================================================
+  // 大きな光る上下左右シェイク矢印＆「のむ」誘導矢印ガイド
+  // =========================================================================
+  function drawBigGlowingArrow(x, y, rot, scale, alpha) {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.rotate(rot);
+    ctx.scale(scale, scale);
+    ctx.globalAlpha = alpha;
+
+    ctx.shadowColor = '#ffd54f';
+    ctx.shadowBlur = 18;
+
+    ctx.fillStyle = '#ffe066';
+    ctx.strokeStyle = '#5d2e00';
+    ctx.lineWidth = 4.5;
+    ctx.lineJoin = 'round';
+
+    ctx.beginPath();
+    ctx.moveTo(0, -34);
+    ctx.lineTo(28, -4);
+    ctx.lineTo(13, -4);
+    ctx.lineTo(13, 24);
+    ctx.lineTo(-13, 24);
+    ctx.lineTo(-13, -4);
+    ctx.lineTo(-28, -4);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.shadowBlur = 0;
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.78)';
+    ctx.beginPath();
+    ctx.moveTo(0, -24);
+    ctx.lineTo(13, -8);
+    ctx.lineTo(5, -8);
+    ctx.lineTo(5, 16);
+    ctx.lineTo(-5, 16);
+    ctx.lineTo(-5, -8);
+    ctx.lineTo(-13, -8);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.restore();
+  }
+
+  function drawIntuitiveActionGuides() {
+    if (state.stage === 4 || state.draggingCan || state.drinkAnim > 0) return;
+
+    const floatedCount = state.kernelsInCan.filter(k => k.ly < 0.15).length;
+    if (floatedCount >= 2 || state.readyForFinalPop) {
+      const btn = getDrinkButton();
+      const bounce = Math.sin(state.time * 8) * 10;
+      drawBigGlowingArrow(btn.x - 122 + bounce, btn.y, Math.PI * 0.5, 0.96, 0.95);
+      return;
+    }
+
+    // ★ 拡充1：最後の1粒だけになって「むしめがね」が出ているときは、むしめがねへ光る矢印で誘導！
+    const mgC = getMagnifierPropCircle();
+    if (mgC && !state.readyForFinalPop) {
+      const bounce = Math.sin(state.time * 8) * 9;
+      drawBigGlowingArrow(mgC.x, mgC.y - mgC.r - 36 - Math.abs(bounce), Math.PI, 0.88, 0.94);
+      return;
+    }
+
+    const showGuide = !state.hasShakenOnce || state.idleTimer > 4.0;
+    if (!showGuide) return;
+
+    const fadeIn = !state.hasShakenOnce ? 1.0 : Math.min(1.0, (state.idleTimer - 4.0) * 1.5);
+    const { w, h } = getCanDimensions();
+    const pulse = 1.0 + Math.sin(state.time * 7) * 0.12;
+    const bounceUD = Math.sin(state.time * 7) * 14;
+    const bounceLR = Math.cos(state.time * 7) * 14;
+
+    drawBigGlowingArrow(state.canX, state.canY - h * 0.5 - 48 - Math.abs(bounceUD), 0, pulse, fadeIn * 0.94);
+    drawBigGlowingArrow(state.canX, state.canY + h * 0.5 + 48 + Math.abs(bounceUD), Math.PI, pulse, fadeIn * 0.94);
+    drawBigGlowingArrow(state.canX - w * 0.5 - 52 - Math.abs(bounceLR), state.canY, -Math.PI * 0.5, pulse, fadeIn * 0.94);
+    drawBigGlowingArrow(state.canX + w * 0.5 + 52 + Math.abs(bounceLR), state.canY, Math.PI * 0.5, pulse, fadeIn * 0.94);
+  }
+
+  // =========================================================================
+  // 右のお皿とコーン山コレクション描画（濃い色と主線でくっきり！）
+  // =========================================================================
+  function drawPlateAndCollection() {
+    const plate = getPlatePos();
+    const isFinale = state.stage === 4;
+    const scale = isFinale ? 1.35 : 1.06;
+
+    ctx.save();
+    ctx.translate(plate.x, plate.y);
+    ctx.scale(scale, scale);
+
+    if (state.plateGlowAlpha > 0.02) {
+      ctx.fillStyle = `rgba(255, 215, 64, ${state.plateGlowAlpha * 0.42})`;
+      ctx.beginPath();
+      ctx.ellipse(0, -6, 156, 48, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    ctx.fillStyle = 'rgba(60, 40, 20, 0.16)';
+    ctx.beginPath();
+    ctx.ellipse(0, 15, 142, 32, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // くっきり主線の白いお皿＋ゴールドリム
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath();
+    ctx.ellipse(0, 0, 144, 38, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.lineWidth = 4;
+    ctx.strokeStyle = '#4e2c00';
+    ctx.stroke();
+
+    ctx.strokeStyle = '#ffb300';
+    ctx.lineWidth = 3.5;
+    ctx.beginPath();
+    ctx.ellipse(0, -1, 122, 27, 0, 0, Math.PI * 2);
+    ctx.stroke();
+
+    ctx.fillStyle = '#f8f5f0';
+    ctx.beginPath();
+    ctx.ellipse(0, 2, 98, 20, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+
+    // お皿の上に積もった粒の山
+    state.platedKernels.forEach((pk, idx) => {
+      const slot = PLATE_SLOTS[Math.min(pk.slotIdx, PLATE_SLOTS.length - 1)];
+      let waveY = 0;
+      if (state.allKernelsJumpTimer > 0) {
+        // ★ 拡充2：最後の1粒がお皿のてっぺんに着地した瞬間、全24粒が一斉に高く跳ねるフィナーレ連鎖！
+        waveY = -Math.abs(Math.sin((1.65 - state.allKernelsJumpTimer) * Math.PI * 2.4)) * 34;
+      } else if (state.plateWaveTimer > 0) {
+        waveY = -Math.abs(Math.sin(state.plateWaveTimer * 12 - idx * 0.35)) * 18;
+      } else if (isFinale) {
+        waveY = -Math.abs(Math.sin(state.time * 3.8 - idx * 0.25)) * 6;
+      }
+      const bounceY = -Math.sin(pk.bounce * Math.PI) * 24;
+      const kx = plate.x + slot.dx * scale;
+      const ky = (plate.y - 12) + slot.dy * scale + bounceY + waveY;
+
+      ctx.fillStyle = 'rgba(100, 55, 0, 0.22)';
+      ctx.beginPath();
+      ctx.ellipse(kx, ky + 8 * scale, 13 * scale, 6 * scale, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      drawCornKernel(
+        kx,
+        ky,
+        (pk.isLast ? 21.5 : 15.0) * scale,
+        pk.rot,
+        pk.isLast,
+        { mode: pk.isLast ? 'happy' : 'smug' }
+      );
+    });
+
+    // 空中を飛んでいる粒＋黄金の軌跡リボン
+    state.flyingKernels.forEach(fk => {
+      if (fk.trail.length > 1) {
+        ctx.save();
+        for (let t = 1; t < fk.trail.length; t++) {
+          const frac = t / fk.trail.length;
+          ctx.strokeStyle = `rgba(255, 213, 79, ${frac * 0.82})`;
+          ctx.lineWidth = 4 + frac * 11;
+          ctx.lineCap = 'round';
+          ctx.beginPath();
+          ctx.moveTo(fk.trail[t - 1].x, fk.trail[t - 1].y);
+          ctx.lineTo(fk.trail[t].x, fk.trail[t].y);
+          ctx.stroke();
+        }
+        ctx.restore();
+      }
+      drawCornKernel(
+        fk.x,
+        fk.y,
+        fk.isLast ? 22.5 : 16.2,
+        fk.rot,
+        fk.isLast,
+        { mode: fk.isLast ? 'dizzy' : 'smug' }
+      );
+    });
+
+    // ★ 拡充2：お皿のフチまで飛んできて応援するベンチの青い小鳥＆音符パーティクル！
+    if (state.blueBird.phase !== 'bench' && state.blueBird.phase !== 'finale_fly' && state.stage !== 4) {
+      const bb = state.blueBird;
+      const cheerHop = state.critterCheerJump > 0
+        ? -Math.abs(Math.sin((state.critterCheerJump / 0.82) * Math.PI * 2)) * 22
+        : 0;
+      drawCuteLittleBird(bb.x, bb.y + cheerHop, 1.15, bb.facing, '#64b5f6', '#29b6f6', true, 0);
+    }
+
+    state.birdNotes.forEach(bn => {
+      ctx.save();
+      ctx.globalAlpha = Math.max(0, bn.life / bn.maxLife);
+      ctx.translate(bn.x, bn.y);
+      ctx.scale(bn.scale, bn.scale);
+      ctx.fillStyle = bn.color;
+      ctx.strokeStyle = bn.color;
+      ctx.lineWidth = 2.6;
+      fillCircle(-5, 4, 4.5, bn.color);
+      fillCircle(6, 2, 4.5, bn.color);
+      ctx.beginPath();
+      ctx.moveTo(-1.5, 4);
+      ctx.lineTo(-1.5, -9);
+      ctx.lineTo(9.5, -11);
+      ctx.lineTo(9.5, 2);
+      ctx.stroke();
+      ctx.restore();
+    });
+
+    if (isFinale) {
+      const topY = plate.y - 152 + Math.sin(state.time * 4) * 7;
+      ctx.save();
+      ctx.fillStyle = '#ffd54f';
+      drawStar(plate.x, topY - 28, 36 + Math.sin(state.time * 6) * 5, 5, 0.45, state.time * 1.2);
+      ctx.fillStyle = '#ffffff';
+      drawStar(plate.x, topY - 28, 17, 5, 0.45, state.time * 1.2);
+      ctx.restore();
+    }
+  }
+
+  // =========================================================================
+  // 固定表示UI（最大3個：①大きな「のむ」ボタン ②細く明るい手段コレクション帯 ③右上の音ボタン）
+  // =========================================================================
+  function drawDrinkButton() {
+    if (state.stage === 4) return;
+    const btn = getDrinkButton();
+
+    const floatedCount = state.kernelsInCan.filter(k => k.ly < 0.22).length;
+    const excited = floatedCount >= 1 || state.readyForFinalPop;
+    const pulse = excited ? 1 + Math.sin(state.time * 9) * 0.08 : 1;
+
+    ctx.save();
+    ctx.translate(btn.x, btn.y);
+    ctx.scale(pulse, pulse);
+
+    if (excited) {
+      if (state.readyForFinalPop) {
+        fillCircle(0, 0, btn.r + 26 + Math.sin(state.time * 10) * 6, 'rgba(255, 213, 79, 0.34)');
+      }
+      fillCircle(0, 0, btn.r + 14, state.readyForFinalPop ? 'rgba(255, 193, 7, 0.56)' : 'rgba(255, 224, 102, 0.42)');
+    }
+
+    const grad = ctx.createRadialGradient(-18, -22, 10, 0, 0, btn.r);
+    grad.addColorStop(0, '#fffef2');
+    grad.addColorStop(1, '#ffd54f');
+    fillCircle(0, 0, btn.r, grad);
+    ctx.lineWidth = 6;
+    ctx.strokeStyle = '#4e2a00';
+    ctx.stroke();
+
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = '#ff8f00';
+    ctx.beginPath();
+    ctx.arc(0, 0, btn.r - 6, 0, Math.PI * 2);
+    ctx.stroke();
+
+    ctx.save();
+    ctx.translate(-15, -12);
+    ctx.rotate(1.18);
+    ctx.fillStyle = '#ffb300';
+    ctx.strokeStyle = '#4e2a00';
+    ctx.lineWidth = 2.5;
+    roundRectPath(-17, -26, 34, 48, 6);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = '#d84315';
+    ctx.fillRect(-15, -24, 30, 8);
+    ctx.restore();
+
+    ctx.fillStyle = '#ffd54f';
+    ctx.beginPath();
+    ctx.moveTo(12, -4);
+    ctx.quadraticCurveTo(36, 5, 34, 28);
+    ctx.quadraticCurveTo(22, 28, 14, 6);
+    ctx.closePath();
+    ctx.fill();
+    drawCornKernel(28, 19, 9.5, 0.3, false);
+
+    ctx.fillStyle = '#4e2a00';
+    ctx.font = 'bold 23px "Hiragino Maru Gothic ProN", "Yu Gothic", sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('のむ', 0, 48);
+
+    ctx.restore();
+  }
+
+  function drawMethodCollectionBand() {
+    const barW = 740;
+    const barH = 60;
+    const barX = (BASE_W - barW) * 0.5;
+    const barY = BASE_H - 66;
+
+    ctx.save();
+    roundRectPath(barX, barY, barW, barH, 30);
+    ctx.fillStyle = 'rgba(255, 253, 246, 0.92)';
+    ctx.fill();
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = '#e0b86c';
+    ctx.stroke();
+
+    for (let i = 0; i < METHODS.length; i++) {
+      const pos = getCollectionSlotPos(i);
+      const tried = state.triedMethods[i];
+      const pop = state.methodPopScale[i] || 1;
+
+      ctx.save();
+      ctx.translate(pos.x, pos.y);
+
+      if (!tried) {
+        ctx.strokeStyle = 'rgba(175, 155, 130, 0.45)';
+        ctx.lineWidth = 2.5;
+        ctx.setLineDash([5, 5]);
+        ctx.beginPath();
+        ctx.arc(0, 0, 22, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      } else {
+        ctx.scale(pop, pop);
+        fillCircle(0, 0, 24, '#ffffff');
+        ctx.lineWidth = 3.5;
+        ctx.strokeStyle = state.stage === 4 ? '#ffb300' : METHODS[i].color;
+        ctx.stroke();
+        drawMethodMiniIcon(i);
+      }
+      ctx.restore();
+    }
+    ctx.restore();
+  }
+
+  function drawMethodMiniIcon(idx) {
+    switch (idx) {
+      case 0: // 振る
+        ctx.fillStyle = '#ffc928';
+        ctx.strokeStyle = '#4e2a00';
+        ctx.lineWidth = 2;
+        roundRectPath(-9, -13, 18, 26, 4);
+        ctx.fill();
+        ctx.stroke();
+        ctx.strokeStyle = '#fb8c00';
+        ctx.lineWidth = 2.5;
+        ctx.beginPath();
+        ctx.arc(-13, 0, 8, Math.PI * 0.7, Math.PI * 1.3);
+        ctx.moveTo(13, -7); ctx.arc(13, 0, 8, -Math.PI * 0.3, Math.PI * 0.3);
+        ctx.stroke();
+        break;
+      case 1: // のむ
+        ctx.save();
+        ctx.rotate(1.0);
+        ctx.fillStyle = '#ffc928';
+        ctx.strokeStyle = '#4e2a00';
+        ctx.lineWidth = 2;
+        roundRectPath(-8, -12, 16, 24, 3);
+        ctx.fill();
+        ctx.stroke();
+        ctx.restore();
+        drawCornKernel(10, 9, 5.5, 0.2, false);
+        break;
+      case 2: // 素手で叩く
+        ctx.fillStyle = '#ffccbc';
+        ctx.strokeStyle = '#4e2a00';
+        ctx.lineWidth = 2;
+        roundRectPath(-8, -3, 16, 14, 5);
+        ctx.fill();
+        ctx.stroke();
+        [-6, -2, 2, 6].forEach(fx => {
+          roundRectPath(fx - 1.5, -14, 3.5, 12, 1.5);
+          ctx.fill();
+          ctx.stroke();
+        });
+        break;
+      case 3: // 木槌
+        ctx.save();
+        ctx.rotate(-0.35);
+        ctx.fillStyle = '#ffe0b2';
+        ctx.strokeStyle = '#4e2a00';
+        ctx.lineWidth = 2;
+        roundRectPath(-2.5, -2, 5, 18, 2);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = '#c77c43';
+        roundRectPath(-13, -14, 26, 13, 4);
+        ctx.fill();
+        ctx.stroke();
+        ctx.restore();
+        break;
+      case 4: // スプーンかき混ぜ
+        ctx.save();
+        ctx.rotate(0.5);
+        ctx.fillStyle = '#cfd8dc';
+        ctx.strokeStyle = '#37474f';
+        ctx.lineWidth = 2;
+        roundRectPath(-2.5, -17, 5, 22, 2);
+        ctx.fill();
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.ellipse(0, 9, 7, 10, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        ctx.restore();
+        break;
+      case 5: // 大きな扇風機
+        ctx.fillStyle = '#29b6f6';
+        for (let b = 0; b < 4; b++) {
+          ctx.save();
+          ctx.rotate((b * Math.PI) / 2 + 0.4);
+          ctx.beginPath();
+          ctx.ellipse(9, 0, 8, 4.5, 0, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.restore();
+        }
+        fillCircle(0, 0, 4.5, '#ffca28');
+        break;
+      case 6: // 大きな磁石
+        ctx.lineWidth = 7;
+        ctx.strokeStyle = '#ff5252';
+        ctx.beginPath();
+        ctx.arc(0, -3, 10, Math.PI, 0, false);
+        ctx.lineTo(10, 10);
+        ctx.moveTo(-10, -3);
+        ctx.lineTo(-10, 10);
+        ctx.stroke();
+        ctx.fillStyle = '#cfd8dc';
+        ctx.fillRect(-13.5, 8, 7, 5);
+        ctx.fillRect(6.5, 8, 7, 5);
+        break;
+      case 7: // 回転ターンテーブル
+        ctx.fillStyle = '#ffb300';
+        ctx.beginPath();
+        ctx.ellipse(0, 3, 17, 8, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = '#e65100';
+        ctx.lineWidth = 2.5;
+        ctx.beginPath();
+        ctx.arc(0, -4, 11, 0, Math.PI * 1.4);
+        ctx.stroke();
+        break;
+    }
+  }
+
+  function drawTopCornerButtons() {
+    const sb = getSoundButton();
+    ctx.save();
+    ctx.translate(sb.x, sb.y);
+    fillCircle(0, 0, sb.r, 'rgba(255, 253, 246, 0.9)');
+    ctx.lineWidth = 2.5;
+    ctx.strokeStyle = '#8d6e63';
+    ctx.stroke();
+
+    ctx.fillStyle = '#4e342e';
+    ctx.beginPath();
+    ctx.moveTo(-11, -5); ctx.lineTo(-4, -5); ctx.lineTo(3, -11);
+    ctx.lineTo(3, 11); ctx.lineTo(-4, 5); ctx.lineTo(-11, 5);
+    ctx.closePath();
+    ctx.fill();
+
+    if (Sound.muted) {
+      ctx.strokeStyle = '#e53935';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(6, -6); ctx.lineTo(14, 6);
+      ctx.moveTo(14, -6); ctx.lineTo(6, 6);
+      ctx.stroke();
+    } else {
+      ctx.strokeStyle = '#4e342e';
+      ctx.lineWidth = 2.4;
+      ctx.beginPath();
+      ctx.arc(4, 0, 7, -0.7, 0.7);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(4, 0, 12, -0.7, 0.7);
+      ctx.stroke();
+    }
+    ctx.restore();
+
+    if (state.stage === 4) {
+      const rb = getReplayButton();
+      ctx.save();
+      ctx.translate(rb.x, rb.y);
+      fillCircle(0, 0, rb.r, 'rgba(255, 253, 246, 0.94)');
+      ctx.lineWidth = 2.5;
+      ctx.strokeStyle = '#ffb300';
+      ctx.stroke();
+
+      ctx.strokeStyle = '#f57c00';
+      ctx.lineWidth = 3.5;
+      ctx.beginPath();
+      ctx.arc(0, 0, 11, -Math.PI * 0.8, Math.PI * 0.65);
+      ctx.stroke();
+      ctx.fillStyle = '#f57c00';
+      ctx.beginPath();
+      ctx.moveTo(-6, -13); ctx.lineTo(-14, -8); ctx.lineTo(-5, -4);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+    }
+  }
+
+  // キラキラ星エフェクトのみ（意味のない浮遊楕円は一切描画しない）
+  function drawSparkleEffects() {
+    state.sparkles.forEach(sp => {
+      ctx.save();
+      ctx.globalAlpha = Math.max(0, sp.life / sp.maxLife);
+      ctx.fillStyle = sp.color;
+      drawStar(sp.x, sp.y, sp.r, 4, 0.4, sp.rot);
+      ctx.restore();
+    });
+
+    if (state.stage === 4) {
+      state.celebrationStars.forEach(cs => {
+        ctx.save();
+        ctx.translate(cs.x, cs.y);
+        ctx.rotate(cs.rot);
+        ctx.fillStyle = cs.color;
+        drawStar(0, 0, cs.size, 5, 0.46, cs.rot * 0.5);
+        ctx.restore();
+      });
+    }
+  }
+
+  // =========================================================================
+  // ★ 拡充2：フィナーレで紙吹雪と一緒に大空を飛び回る小鳥たちの描画
+  // =========================================================================
+  function drawFinaleBirdsAndConfetti() {
+    if (state.stage !== 4) return;
+
+    // カラフルな紙吹雪（ひらひら回転する紙片）
+    state.confetti.forEach(cf => {
+      ctx.save();
+      ctx.translate(cf.x, cf.y);
+      ctx.rotate(cf.rot);
+      ctx.scale(1, Math.max(0.18, Math.abs(Math.cos(cf.flip))));
+      ctx.fillStyle = cf.color;
+      roundRectPath(-cf.w * 0.5, -cf.h * 0.5, cf.w, cf.h, 2);
+      ctx.fill();
+      ctx.restore();
+    });
+
+    // 紙吹雪と一緒に飛び立つ小鳥たち
+    const cheerHop = state.critterCheerJump > 0
+      ? -Math.abs(Math.sin((state.critterCheerJump / 0.82) * Math.PI * 2)) * 22
+      : 0;
+    state.finaleFlock.forEach(fb => {
+      drawCuteLittleBird(
+        fb.x,
+        fb.y + cheerHop,
+        fb.scale,
+        fb.facing,
+        fb.color,
+        lerpColor(fb.color, '#0277bd', 0.28),
+        true,
+        Math.sin(fb.wingPhase * 0.25) * 0.08
+      );
+    });
+  }
+
+  // =========================================================================
+  // ★ 拡充1：缶の断面窓が画面いっぱいに拡大するズームイン対決オーバーレイ描画
+  // =========================================================================
+  function drawZoomShowdownOverlay() {
+    if (state.zoomMode === 'none' || state.zoomBlend <= 0.001) return;
+
+    const ease = 1 - Math.pow(1 - state.zoomBlend, 3);
+    const { w: cw, h: ch } = getCanDimensions();
+    const startW = cw * 0.62;
+    const startH = ch * 0.54;
+    const startX = state.canX - startW * 0.5;
+    const startY = state.canY - startH * 0.48;
+
+    const fullX = 82;
+    const fullY = 48;
+    const fullW = BASE_W - 164;
+    const fullH = BASE_H - 96;
+
+    const zx = startX + (fullX - startX) * ease;
+    const zy = startY + (fullY - startY) * ease;
+    const zw = startW + (fullW - startW) * ease;
+    const zh = startH + (fullH - startH) * ease;
+
+    ctx.save();
+
+    // 背景を黄金缶外装カラーでふんわり包み込み、缶そのものが画面いっぱいに拡大した臨場感を出す
+    ctx.globalAlpha = ease * 0.96;
+    const canBgGrad = ctx.createLinearGradient(0, 0, BASE_W, 0);
+    canBgGrad.addColorStop(0, '#d98c14');
+    canBgGrad.addColorStop(0.22, '#ffd95e');
+    canBgGrad.addColorStop(0.5, '#fff0a8');
+    canBgGrad.addColorStop(0.82, '#ffc635');
+    canBgGrad.addColorStop(1, '#bd740c');
+    ctx.fillStyle = canBgGrad;
+    ctx.fillRect(-300, -200, BASE_W + 600, BASE_H + 400);
+
+    // 上下の赤オレンジ缶帯とトウモロコシ模様が外枠に見える
+    ctx.fillStyle = '#d84315';
+    ctx.fillRect(-300, 0, BASE_W + 600, 32);
+    ctx.fillRect(-300, BASE_H - 32, BASE_W + 600, 32);
+    ctx.globalAlpha = 1;
+
+    // 拡大した断面窓の内部クリップ
+    ctx.save();
+    roundRectPath(zx, zy, zw, zh, 34);
+    ctx.clip();
+
+    // アルミ金属内壁グラデーション
+    const metalGrad = ctx.createLinearGradient(zx, 0, zx + zw, 0);
+    metalGrad.addColorStop(0, '#849099');
+    metalGrad.addColorStop(0.18, '#d4dde1');
+    metalGrad.addColorStop(0.36, '#ffffff');
+    metalGrad.addColorStop(0.56, '#e1e8ec');
+    metalGrad.addColorStop(0.84, '#b3c0c7');
+    metalGrad.addColorStop(1, '#7a868f');
+    ctx.fillStyle = metalGrad;
+    ctx.fillRect(zx, zy, zw, zh);
+
+    // 内壁の金属プレス横リブ＆縦スペキュラ光沢
+    for (let r = 1; r <= 5; r++) {
+      const ry = zy + (zh * r) / 6;
+      ctx.fillStyle = 'rgba(55, 71, 79, 0.18)';
+      ctx.fillRect(zx, ry - 6, zw, 6);
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.65)';
+      ctx.fillRect(zx, ry, zw, 5);
+    }
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.36)';
+    ctx.fillRect(zx + zw * 0.20, zy, zw * 0.09, zh);
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.18)';
+    ctx.fillRect(zx + zw * 0.33, zy, zw * 0.035, zh);
+
+    // 右上の大きな「飲み口」出口ホール（笑って力が抜けた1粒がここへ滑り上がる！）
+    const mouthX = zx + zw * 0.73;
+    const mouthY = zy + 54;
+    ctx.save();
+    fillCircle(mouthX, mouthY, 0, 'transparent');
+    ctx.fillStyle = '#cfd8dc';
+    ctx.beginPath();
+    ctx.ellipse(mouthX, mouthY, 108 * ease, 38 * ease, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.lineWidth = 5;
+    ctx.strokeStyle = '#546e7a';
+    ctx.stroke();
+
+    ctx.fillStyle = '#2d1a12';
+    ctx.beginPath();
+    ctx.ellipse(mouthX, mouthY + 2, 92 * ease, 28 * ease, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // 飲み口からふわっと立ち上る湯気
+    for (let s = 0; s < 3; s++) {
+      const sp = ((state.time * 0.6 + s * 0.33) % 1);
+      const sy = mouthY - 8 - sp * 36;
+      const sx = mouthX - 24 + s * 24 + Math.sin(state.time * 3 + s) * 10;
+      fillCircle(sx, sy, 12 + sp * 10, `rgba(255,255,255,${Math.sin(sp * Math.PI) * 0.45})`);
+    }
+    ctx.restore();
+
+    // 缶底に少し残ってちゃぷちゃぷ揺れる温かいコーンスープと気泡
+    const soupTop = zy + zh * 0.80;
+    ctx.fillStyle = 'rgba(235, 174, 42, 0.88)';
+    ctx.beginPath();
+    ctx.moveTo(zx - 10, zy + zh + 10);
+    for (let sx = zx - 10; sx <= zx + zw + 10; sx += 18) {
+      const wy = soupTop + Math.sin(sx * 0.015 - state.time * 3.5) * 9;
+      ctx.lineTo(sx, wy - 6);
+    }
+    ctx.lineTo(zx + zw + 10, zy + zh + 10);
+    ctx.closePath();
+    ctx.fill();
+
+    const zSoupGrad = ctx.createLinearGradient(0, soupTop, 0, zy + zh);
+    zSoupGrad.addColorStop(0, 'rgba(255, 232, 128, 0.94)');
+    zSoupGrad.addColorStop(1, 'rgba(242, 185, 52, 0.98)');
+    ctx.fillStyle = zSoupGrad;
+    ctx.beginPath();
+    ctx.moveTo(zx - 10, zy + zh + 10);
+    for (let sx = zx - 10; sx <= zx + zw + 10; sx += 16) {
+      const wy = soupTop + Math.sin(sx * 0.018 + state.time * 4.2) * 11;
+      ctx.lineTo(sx, wy);
+    }
+    ctx.lineTo(zx + zw + 10, zy + zh + 10);
+    ctx.closePath();
+    ctx.fill();
+
+    for (let b = 0; b < 8; b++) {
+      const bp = (state.time * (0.28 + (b % 3) * 0.1) + b * 0.17) % 1;
+      const bx = zx + zw * (0.12 + b * 0.11) + Math.sin(state.time * 3 + b) * 12;
+      const by = (zy + zh - 12) - bp * (zh * 0.17);
+      fillCircle(bx, by, 5 + (b % 3) * 2.5, 'rgba(255, 253, 235, 0.72)');
+    }
+
+    // 拡大された特大イタズラ顔の最後の1粒（蓄積コスプレも全部大きく表示！）
+    if (ease > 0.25) {
+      const zk = state.zoomKernel;
+      const kScale = 0.4 + 0.6 * ease;
+      const kRadius = 60 * kScale;
+
+      // こすった分だけ周りにふわっと広がる笑いオーラ（文字・数字ゼロで進捗が直感でわかる！）
+      if (zk.tickle > 0.03 && state.zoomMode === 'open') {
+        const auraR = kRadius * (1.35 + zk.tickle * 0.45) + Math.sin(state.time * 12) * 5;
+        fillCircle(zk.x, zk.y, auraR, `rgba(255, 193, 204, ${0.18 + zk.tickle * 0.34})`);
+        const starCount = Math.floor(zk.tickle * 8);
+        ctx.save();
+        ctx.fillStyle = '#ffd54f';
+        for (let s = 0; s < starCount; s++) {
+          const sa = state.time * 3.2 + (s * Math.PI * 2) / 8;
+          const sx = zk.x + Math.cos(sa) * (kRadius * 1.48);
+          const sy = zk.y + Math.sin(sa) * (kRadius * 1.48);
+          drawStar(sx, sy, 10, 5, 0.45, sa);
+        }
+        ctx.restore();
+      }
+
+      // 滑り上がり中の光の軌跡ライン
+      if (state.zoomMode === 'sliding') {
+        ctx.save();
+        ctx.strokeStyle = 'rgba(255, 238, 88, 0.68)';
+        ctx.lineWidth = 14;
+        ctx.lineCap = 'round';
+        ctx.setLineDash([16, 14]);
+        ctx.beginPath();
+        ctx.moveTo(zk.startX, zk.startY);
+        ctx.quadraticCurveTo((zk.startX + mouthX) * 0.5 + 45, (zk.startY + mouthY) * 0.5, zk.x, zk.y);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.restore();
+      }
+
+      let zFaceMode = 'smug';
+      if (state.zoomMode === 'sliding') {
+        zFaceMode = 'laugh_limp';
+      } else if (zk.wiggle > 0.18 || zk.tickle > 0.72) {
+        zFaceMode = 'tickled';
+      }
+
+      // 逃げているときの汗粒演出
+      if (state.zoomMode === 'open' && state.zoomDragging && zk.wiggle <= 0.18) {
+        fillCircle(zk.x - kRadius * 1.25, zk.y - kRadius * 0.45, 9, '#4fc3f7');
+        fillCircle(zk.x + kRadius * 1.25, zk.y - kRadius * 0.30, 7, '#4fc3f7');
+      }
+
+      drawCornKernel(zk.x, zk.y, kRadius, zk.rot, true, { mode: zFaceMode });
+
+      // 指でこすっているタッチリング描画
+      if (state.zoomFingerAlpha > 0.04 && state.zoomMode === 'open') {
+        ctx.save();
+        ctx.globalAlpha = state.zoomFingerAlpha * 0.75;
+        fillCircle(state.zoomFingerX, state.zoomFingerY, 34, 'rgba(255, 241, 118, 0.38)');
+        ctx.strokeStyle = '#ffb300';
+        ctx.lineWidth = 4;
+        ctx.beginPath();
+        ctx.arc(state.zoomFingerX, state.zoomFingerY, 34, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      // 2.2秒以上触っていないときは「指でこすってね！」の光るおててガイドが1粒の近くを往復！
+      if (state.zoomMode === 'open' && !state.zoomDragging && state.zoomIdleTimer > 2.0) {
+        const rubX = zk.x + Math.sin(state.time * 7.5) * 52;
+        const rubY = zk.y + 18 + Math.cos(state.time * 15) * 10;
+        ctx.save();
+        ctx.translate(rubX, rubY);
+        ctx.rotate(-0.25);
+        fillCircle(0, -6, 36, 'rgba(255, 238, 88, 0.38)');
+        ctx.fillStyle = '#ffccbc';
+        ctx.strokeStyle = '#4e2c00';
+        ctx.lineWidth = 3.2;
+        roundRectPath(-15, -4, 30, 26, 11);
+        ctx.fill();
+        ctx.stroke();
+        [[-12, -22, 7.5, 20], [-4, -27, 7.5, 24], [4, -25, 7.5, 22], [12, -19, 7, 17]].forEach(([fx, fy, fw, fh]) => {
+          roundRectPath(fx, fy, fw, fh, 3.5);
+          ctx.fill();
+          ctx.stroke();
+        });
+        ctx.restore();
+      }
+    }
+
+    ctx.restore(); // 拡大断面窓clip解除
+
+    // 拡大断面窓の重厚なシルバー金属フレーム縁取り
+    roundRectPath(zx, zy, zw, zh, 34);
+    ctx.lineWidth = 14;
+    ctx.strokeStyle = '#607d8b';
+    ctx.stroke();
+    ctx.lineWidth = 6;
+    ctx.strokeStyle = '#eceff1';
+    ctx.stroke();
+
+    // 左上の小さな「もどる（むしめがね縮小）」ボタン（文字なしアイコン）
+    if (state.zoomMode === 'open') {
+      const cb = getZoomCloseButton();
+      ctx.save();
+      ctx.translate(cb.x, cb.y);
+      fillCircle(0, 0, cb.r, 'rgba(255, 253, 246, 0.94)');
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = '#00838f';
+      ctx.stroke();
+      fillCircle(-3, -3, 10, 'rgba(178, 235, 242, 0.85)');
+      ctx.lineWidth = 2.6;
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(4, 4);
+      ctx.lineTo(12, 12);
+      ctx.moveTo(-8, -3);
+      ctx.lineTo(2, -3);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    ctx.restore();
+  }
+
+  // =========================================================================
+  // メインレンダリング＆ループ
+  // =========================================================================
+  function render() {
+    ctx.save();
+    ctx.scale(dpr, dpr);
+    ctx.translate(viewOffsetX, viewOffsetY);
+    ctx.scale(viewScale, viewScale);
+
+    // 1. 明るく彩度を抑えた整理済み背景（木の葉の欠けなし・浮遊楕円なし・背景の仲間鳥＆リス）
+    drawUnifiedCalmBackground();
+
+    // 2. 同じテーブルの缶の周りにどんどん積み上がっていく過剰な手段たち（＋むしめがね）
+    drawEscalatingToolsAroundCan();
+
+    // 3. 残像・伸縮・波打つスープ・金属ハイライト・トウモロコシ帯ラベル・痕跡付きの缶＆コスプレ最後の1粒
+    drawSoupCan();
+
+    // 4. 右のお皿と積み上がる24粒の山（＋お皿のフチで応援する青い小鳥）
+    drawPlateAndCollection();
+
+    // 5. フィナーレの紙吹雪と飛び立つ小鳥たち
+    drawFinaleBirdsAndConfetti();
+
+    // 6. 光る直感操作矢印
+    drawIntuitiveActionGuides();
+
+    // 7. 固定表示UI（のむボタン・下の細く明るい手段帯）
+    drawDrinkButton();
+    drawMethodCollectionBand();
+
+    // 8. ★ 拡充1：ズームイン対決オーバーレイ（拡大中〜対決中）
+    drawZoomShowdownOverlay();
+
+    // 9. お星さまキラキラ（ズーム中も手前にきらめく！）＆右上の音ボタン
+    drawSparkleEffects();
+    drawTopCornerButtons();
+
+    ctx.restore();
+  }
+
+  let lastTime = performance.now();
+  function loop(now) {
+    const dt = Math.min(0.05, Math.max(0.001, (now - lastTime) / 1000));
+    lastTime = now;
+    updatePhysics(dt);
+    render();
+    requestAnimationFrame(loop);
+  }
+  requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>
