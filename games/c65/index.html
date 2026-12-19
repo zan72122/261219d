@@ -1,0 +1,2584 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<title>ちいさい ほど おもい にもつ</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+  html, body { width: 100%; height: 100%; overflow: hidden; background: #1a233a; touch-action: none; }
+  canvas { display: block; width: 100vw; height: 100vh; touch-action: none; }
+</style>
+</head>
+<body>
+<canvas id="gameCanvas"></canvas>
+<script>
+(() => {
+  'use strict';
+
+  if (!CanvasRenderingContext2D.prototype.roundRect) {
+    CanvasRenderingContext2D.prototype.roundRect = function (x, y, w, h, radii) {
+      let r = typeof radii === 'number' ? radii : (Array.isArray(radii) ? radii[0] : 0);
+      r = Math.max(0, Math.min(r, Math.abs(w) * 0.5, Math.abs(h) * 0.5));
+      this.moveTo(x + r, y);
+      this.arcTo(x + w, y, x + w, y + h, r);
+      this.arcTo(x + w, y + h, x, y + h, r);
+      this.arcTo(x, y + h, x, y, r);
+      this.arcTo(x, y, x + w, y, r);
+      this.closePath();
+    };
+  }
+
+  const canvas = document.getElementById('gameCanvas');
+  const ctx = canvas.getContext('2d');
+  const W = 1280, H = 860, GROUND_Y = 726, BACK_RIDGE_Y = 698;
+  let viewScale = 1, viewOffsetX = 0, viewOffsetY = 0;
+
+  const fillCircle = (x, y, r, col) => {
+    if (col) ctx.fillStyle = col;
+    ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fill();
+  };
+  const strokeCircle = (x, y, r, col, lw) => {
+    if (col) ctx.strokeStyle = col;
+    if (lw) ctx.lineWidth = lw;
+    ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.stroke();
+  };
+  const fillEllipse = (x, y, rx, ry, rot, col) => {
+    if (col) ctx.fillStyle = col;
+    ctx.beginPath(); ctx.ellipse(x, y, rx, ry, rot || 0, 0, Math.PI * 2); ctx.fill();
+  };
+  const fillRRect = (x, y, w, h, r, col) => {
+    if (col) ctx.fillStyle = col;
+    ctx.beginPath(); ctx.roundRect(x, y, w, h, r); ctx.fill();
+  };
+  const fillPoly = (pts, col, strokeCol, lw) => {
+    if (col) ctx.fillStyle = col;
+    ctx.beginPath();
+    pts.forEach(([px, py], idx) => idx === 0 ? ctx.moveTo(px, py) : ctx.lineTo(px, py));
+    ctx.closePath();
+    if (col) ctx.fill();
+    if (strokeCol) { ctx.strokeStyle = strokeCol; if (lw) ctx.lineWidth = lw; ctx.stroke(); }
+  };
+
+  function resize() {
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const cw = window.innerWidth, ch = window.innerHeight;
+    canvas.width = Math.floor(cw * dpr);
+    canvas.height = Math.floor(ch * dpr);
+    viewScale = Math.min(cw / W, ch / H);
+    viewOffsetX = (cw - W * viewScale) * 0.5;
+    viewOffsetY = (ch - H * viewScale) * 0.5;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+  window.addEventListener('resize', resize);
+  resize();
+
+  const Sound = {
+    ctx: null, noiseBuf: null, lastCreakTime: 0, lastWindTime: 0,
+    init() {
+      if (!this.ctx) {
+        const AC = window.AudioContext || window.webkitAudioContext;
+        if (!AC) return;
+        this.ctx = new AC();
+        const len = Math.floor(this.ctx.sampleRate * 1.5);
+        this.noiseBuf = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
+        const data = this.noiseBuf.getChannelData(0);
+        for (let i = 0; i < len; i++) data[i] = Math.random() * 2 - 1;
+      }
+      if (this.ctx && this.ctx.state === 'suspended') this.ctx.resume();
+    },
+    playTone(type, f0, f1, dur, vol, delay = 0, exp = true) {
+      if (!this.ctx) return;
+      const t = this.ctx.currentTime + delay;
+      const osc = this.ctx.createOscillator(), gain = this.ctx.createGain();
+      osc.type = type;
+      osc.frequency.setValueAtTime(f0, t);
+      if (f1 !== f0) {
+        if (exp) osc.frequency.exponentialRampToValueAtTime(Math.max(10, f1), t + dur * 0.88);
+        else osc.frequency.linearRampToValueAtTime(f1, t + dur * 0.88);
+      }
+      gain.gain.setValueAtTime(0.001, t);
+      gain.gain.linearRampToValueAtTime(vol, t + Math.min(0.05, dur * 0.2));
+      gain.gain.exponentialRampToValueAtTime(0.001, t + dur);
+      osc.connect(gain).connect(this.ctx.destination);
+      osc.start(t); osc.stop(t + dur + 0.02);
+    },
+    playFeather(pitchScale = 1) {
+      if (!this.ctx) return;
+      const now = this.ctx.currentTime;
+      if (now - this.lastWindTime < 0.07) return;
+      this.lastWindTime = now;
+      this.playTone('sine', 340 * pitchScale, 680 * pitchScale, 0.32, 0.11);
+      if (this.noiseBuf) {
+        const src = this.ctx.createBufferSource(), filter = this.ctx.createBiquadFilter(), nGain = this.ctx.createGain();
+        src.buffer = this.noiseBuf;
+        filter.type = 'bandpass'; filter.Q.value = 3.0;
+        filter.frequency.setValueAtTime(700, now);
+        filter.frequency.exponentialRampToValueAtTime(1600, now + 0.3);
+        nGain.gain.setValueAtTime(0.001, now);
+        nGain.gain.linearRampToValueAtTime(0.06, now + 0.08);
+        nGain.gain.exponentialRampToValueAtTime(0.001, now + 0.34);
+        src.connect(filter).connect(nGain).connect(this.ctx.destination);
+        src.start(now); src.stop(now + 0.35);
+      }
+    },
+    playCollection() {
+      [523.25, 659.25, 783.99, 1046.5].forEach((f, i) => this.playTone('triangle', f, f, 0.32, 0.12, i * 0.055));
+    },
+    playCreak(intensity = 1) {
+      if (!this.ctx) return;
+      const now = this.ctx.currentTime;
+      if (now - this.lastCreakTime < 0.11) return;
+      this.lastCreakTime = now;
+      const osc = this.ctx.createOscillator(), gain = this.ctx.createGain(), filter = this.ctx.createBiquadFilter();
+      osc.type = 'sawtooth';
+      const baseFreq = Math.max(40, 95 - intensity * 12) + Math.random() * 16;
+      osc.frequency.setValueAtTime(baseFreq, now);
+      osc.frequency.linearRampToValueAtTime(baseFreq * 0.76, now + 0.15);
+      filter.type = 'bandpass'; filter.Q.value = 6.0;
+      filter.frequency.setValueAtTime(240 + Math.random() * 140, now);
+      gain.gain.setValueAtTime(0.001, now);
+      gain.gain.linearRampToValueAtTime(Math.min(0.18, 0.08 + intensity * 0.025), now + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.16);
+      osc.connect(filter).connect(gain).connect(this.ctx.destination);
+      osc.start(now); osc.stop(now + 0.17);
+    },
+    playHeavyImpact(power = 1) {
+      if (!this.ctx) return;
+      const now = this.ctx.currentTime, p = Math.min(2.5, Math.max(0.75, power));
+      this.playTone('sine', 125, 24, 0.52 * p, 0.4);
+      if (this.noiseBuf) {
+        const src = this.ctx.createBufferSource(), filter = this.ctx.createBiquadFilter(), nGain = this.ctx.createGain();
+        src.buffer = this.noiseBuf; filter.type = 'lowpass';
+        filter.frequency.setValueAtTime(640 * p, now);
+        filter.frequency.exponentialRampToValueAtTime(80, now + 0.38);
+        nGain.gain.setValueAtTime(0.32, now);
+        nGain.gain.exponentialRampToValueAtTime(0.001, now + 0.4);
+        src.connect(filter).connect(nGain).connect(this.ctx.destination);
+        src.start(now); src.stop(now + 0.42);
+      }
+      const creak = this.ctx.createOscillator(), cFilter = this.ctx.createBiquadFilter(), cGain = this.ctx.createGain();
+      creak.type = 'sawtooth';
+      creak.frequency.setValueAtTime(150, now + 0.06);
+      creak.frequency.linearRampToValueAtTime(62, now + 0.48);
+      cFilter.type = 'bandpass'; cFilter.frequency.value = 380; cFilter.Q.value = 7.5;
+      cGain.gain.setValueAtTime(0.001, now + 0.06);
+      cGain.gain.linearRampToValueAtTime(0.15, now + 0.12);
+      cGain.gain.exponentialRampToValueAtTime(0.001, now + 0.52);
+      creak.connect(cFilter).connect(cGain).connect(this.ctx.destination);
+      creak.start(now + 0.06); creak.stop(now + 0.54);
+    },
+    playBoing(pitch = 1) {
+      if (!this.ctx) return;
+      const now = this.ctx.currentTime, osc = this.ctx.createOscillator(), gain = this.ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(190 * pitch, now);
+      osc.frequency.exponentialRampToValueAtTime(360 * pitch, now + 0.12);
+      osc.frequency.exponentialRampToValueAtTime(250 * pitch, now + 0.22);
+      gain.gain.setValueAtTime(0.1, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.24);
+      osc.connect(gain).connect(this.ctx.destination);
+      osc.start(now); osc.stop(now + 0.25);
+    },
+    playStageChange() {
+      [392.0, 493.88, 587.33, 783.99].forEach((f, i) => this.playTone('sine', f, f, 0.55, 0.12, i * 0.09));
+    },
+    playChainPing(count) {
+      const f = 380 + Math.min(8, count) * 65;
+      this.playTone('triangle', f, f * 1.25, 0.26, 0.12);
+    },
+    playFossilEmerge() {
+      this.playHeavyImpact(1.9);
+      [261.63, 329.63, 392.0, 523.25, 659.25, 783.99].forEach((f, i) => this.playTone('triangle', f, f * 1.04, 0.48, 0.13, 0.12 + i * 0.075));
+    }
+  };
+
+  const CATALOG = [
+    { id: 'building',   cat: 'huge',   w: 172, h: 416, stage: 0, color: '#6ba4d8', weight: 0 },
+    { id: 'elephant',   cat: 'huge',   w: 256, h: 196, stage: 0, color: '#9aa8b8', weight: 0 },
+    { id: 'bus',        cat: 'huge',   w: 248, h: 156, stage: 0, color: '#e5534b', weight: 0 },
+    { id: 'piano',      cat: 'huge',   w: 206, h: 168, stage: 0, color: '#2e323d', weight: 0 },
+    { id: 'fridge',     cat: 'huge',   w: 134, h: 238, stage: 0, color: '#e3f4f8', weight: 0 },
+    { id: 'dino',       cat: 'huge',   w: 258, h: 288, stage: 0, color: '#7bc47f', weight: 0 },
+    { id: 'ship',       cat: 'huge',   w: 296, h: 172, stage: 1, color: '#f5f7fa', weight: 0 },
+    { id: 'ferris',     cat: 'huge',   w: 276, h: 284, stage: 2, color: '#ff8a5b', weight: 0 },
+    { id: 'tower',      cat: 'huge',   w: 176, h: 428, stage: 2, color: '#ee5244', weight: 0 },
+    { id: 'rocket',     cat: 'huge',   w: 146, h: 356, stage: 3, color: '#f0f4f8', weight: 0 },
+    { id: 'dino_fossil',cat: 'huge',   w: 316, h: 248, stage: 99,color: '#f5ebd6', weight: 0 },
+    { id: 'sofa',       cat: 'medium', w: 116, h: 72,  stage: 0, color: '#58b368', weight: 0.5 },
+    { id: 'bicycle',    cat: 'medium', w: 106, h: 76,  stage: 0, color: '#45b7d1', weight: 0.3 },
+    { id: 'crate',      cat: 'medium', w: 84,  h: 74,  stage: 0, color: '#d49a5a', weight: 0.6 },
+    { id: 'watermelon', cat: 'medium', w: 82,  h: 82,  stage: 0, color: '#4ca64c', weight: 0.5 },
+    { id: 'marble',     cat: 'tiny',   w: 36,  h: 36,  stage: 0, color: '#29b6f6', weight: 22 },
+    { id: 'bean',       cat: 'tiny',   w: 38,  h: 28,  stage: 0, color: '#7cb342', weight: 20 },
+    { id: 'button',     cat: 'tiny',   w: 38,  h: 38,  stage: 0, color: '#ef5350', weight: 21 },
+    { id: 'screw',      cat: 'tiny',   w: 32,  h: 38,  stage: 0, color: '#b0bec5', weight: 24 },
+    { id: 'acorn',      cat: 'tiny',   w: 34,  h: 40,  stage: 0, color: '#8d5524', weight: 20 },
+    { id: 'pebble',     cat: 'tiny',   w: 38,  h: 30,  stage: 0, color: '#78909c', weight: 23 },
+    { id: 'pearl',      cat: 'tiny',   w: 34,  h: 34,  stage: 1, color: '#fff3f8', weight: 26 },
+    { id: 'konpeito',   cat: 'tiny',   w: 36,  h: 36,  stage: 1, color: '#ffd54f', weight: 25 },
+    { id: 'diamond',    cat: 'tiny',   w: 38,  h: 34,  stage: 2, color: '#80deea', weight: 30 },
+    { id: 'star',       cat: 'tiny',   w: 36,  h: 36,  stage: 3, color: '#ffee58', weight: 36 }
+  ];
+
+  const EMBANKMENT_ZONES = [
+    { x0: 62, x1: 204, peak: 15 },
+    { x0: 530, x1: 750, peak: 16 },
+    { x0: 1094, x1: 1254, peak: 15 }
+  ];
+
+  function getEmbankmentRiseAt(x) {
+    for (let i = 0; i < EMBANKMENT_ZONES.length; i++) {
+      const z = EMBANKMENT_ZONES[i];
+      if (x >= z.x0 && x <= z.x1) {
+        const mid = (z.x0 + z.x1) * 0.5, half = (z.x1 - z.x0) * 0.5;
+        return z.peak * Math.cos(((x - mid) / half) * Math.PI * 0.5);
+      }
+    }
+    return 0;
+  }
+
+  let timeTick = 0, stage = 0, maxUnlockedStage = 0, playProgress = 0;
+  const STAGE_THRESHOLDS = [0, 9, 19, 30];
+  let screenShake = 0, shakeX = 0, shakeY = 0, totalSinkAccum = 0;
+  let maxRecordDepth = 0, displayRecordDepth = 0, gaugePopAnim = 1.0;
+  let collectionGlowTimer = 0;
+
+  const DENT_COLS = 256;
+  const groundDents = new Float32Array(DENT_COLS + 1);
+  const targetGroundDents = new Float32Array(DENT_COLS + 1);
+  const stepRingMarks = [], cracks = [], sunkenShadows = [], strainRipples = [], skyCollection = [], particles = [], items = [];
+  let nextCrackDirToggle = 1, nextUid = 1, spawnBagIndex = 0;
+  let idleSelfSinkTimer = 210, idleSelfSinkCursor = 0;
+
+  const NETWORK_LINK_DIST = 195;
+  const crackNodes = [], networkEdges = [], networkClusters = [], leapingMoles = [], groundChasms = [];
+  let nextNodeId = 1;
+  const triggeredMole3Sets = new Set();
+
+  const trucks = [
+    {
+      id: 0, kind: 'flatbed', baseX: 355, x: 355, w: 348, bedLocalX: -164, bedLocalW: 254, bedHeightOffset: -42,
+      colorMain: '#e0483e', colorSub: '#b8322a', sink: 0, targetSink: 0, sinkVel: 0, sinkSteps: 0, tilt: 0, targetTilt: 0,
+      bedDents: [], bedCracks: [], bounceAnim: 0, floatLift: 0, bedFloatLift: 0, hasTinyOnBed: false, hasHugeOnBed: false
+    },
+    {
+      id: 1, kind: 'dump', baseX: 925, x: 925, w: 338, bedLocalX: -130, bedLocalW: 258, bedHeightOffset: -48,
+      colorMain: '#f4b41a', colorSub: '#d4930b', sink: 0, targetSink: 0, sinkVel: 0, sinkSteps: 0, tilt: 0, targetTilt: 0,
+      bedDents: [], bedCracks: [], bounceAnim: 0, floatLift: 0, bedFloatLift: 0, hasTinyOnBed: false, hasHugeOnBed: false
+    }
+  ];
+
+  const clouds = Array.from({ length: 6 }, (_, i) => ({ x: i * 235 + 40, y: 105 + (i % 3) * 48, s: 0.8 + (i % 3) * 0.25, spd: 0.22 + (i % 4) * 0.08 }));
+  const stars = Array.from({ length: 52 }, () => ({ x: Math.random() * W, y: 20 + Math.random() * 440, r: 1.3 + Math.random() * 2.3, phase: Math.random() * Math.PI * 2 }));
+  const shootingStars = [];
+  const flowers = Array.from({ length: 10 }, (_, i) => ({ x: 58 + i * 130 + (i % 2) * 20, color: ['#ff7675', '#ffeaa7', '#fd79a8', '#74b9ff', '#fab1a0'][i % 5], phase: Math.random() * Math.PI * 2 }));
+  const trees = [{ x: 76, scale: 1.16, hue: '#5cb85c' }, { x: 640, scale: 1.05, hue: '#4cae4c' }, { x: 1215, scale: 1.2, hue: '#66bb6a' }];
+  const dog = { x: 205, dir: 1, vx: 0.55, state: 'walk', timer: 120, curiousTilt: 0, tailPhase: 0 };
+  const cat = { x: 1080, dir: -1, vx: -0.5, state: 'walk', timer: 150, curiousTilt: 0, tailPhase: 0 };
+  const birds = Array.from({ length: 3 }, (_, i) => ({ x: 260 + i * 360, y: 165 + i * 35, tx: 420, ty: 180, perchedOn: null, timer: 90 + i * 60, color: ['#5dade2', '#f5b041', '#58d68d'][i] }));
+  const mole = { x: 640, peek: 0, timer: 120 };
+  const harborShip = { x: 240, dir: 1 }, crane = { angle: 0, hookLen: 85 }, cityTrain = { x: -300, speed: 2.3 };
+  let breezeGustTimer = 240;
+
+  function getBaseGroundSurfaceAt(x) {
+    const clamped = Math.max(0, Math.min(W, x));
+    const f = (clamped / W) * DENT_COLS, idx = Math.floor(f), frac = f - idx;
+    const accumDent = (groundDents[idx] || 0) * (1 - frac) + (groundDents[Math.min(DENT_COLS, idx + 1)] || 0) * frac;
+    return GROUND_Y - getEmbankmentRiseAt(clamped) + accumDent;
+  }
+
+  function getTinyUShapeDentAt(x) {
+    let maxU = 0;
+    for (let i = 0; i < items.length; i++) {
+      const it = items[i];
+      if (it.def.cat !== 'tiny' || !it.onGround || it.grabbed) continue;
+      const halfSpan = Math.max(24, it.def.w * 0.78), dx = Math.abs(x - it.x);
+      if (dx < halfSpan) {
+        const pocketDepth = it.def.h * 0.36 * 0.5 * (1 + Math.cos((dx / halfSpan) * Math.PI));
+        if (pocketDepth > maxU) maxU = pocketDepth;
+      }
+    }
+    return maxU;
+  }
+
+  const getGroundYAt = x => getBaseGroundSurfaceAt(x) + getTinyUShapeDentAt(x);
+
+  function getBackSceneryYAt(x) {
+    const clamped = Math.max(0, Math.min(W, x));
+    const f = (clamped / W) * DENT_COLS, idx = Math.floor(f), frac = f - idx;
+    return BACK_RIDGE_Y + ((groundDents[idx] || 0) * (1 - frac) + (groundDents[Math.min(DENT_COLS, idx + 1)] || 0) * frac) * 0.22;
+  }
+
+  function getTargetGroundDentAt(x) {
+    return targetGroundDents[Math.round((Math.max(0, Math.min(W, x)) / W) * DENT_COLS)] || 0;
+  }
+
+  function advanceDepthGauge(minStepAdd = 7) {
+    let deepest = 0;
+    for (let i = 0; i <= DENT_COLS; i++) if (targetGroundDents[i] > deepest) deepest = targetGroundDents[i];
+    trucks.forEach(tr => { if (tr.targetSink > deepest) deepest = tr.targetSink; });
+    const nextRec = Math.min(108, Math.max(deepest, maxRecordDepth + minStepAdd));
+    if (nextRec > maxRecordDepth) maxRecordDepth = nextRec;
+    gaugePopAnim = 1.45;
+  }
+
+  function addSteppedGroundDent(cx, radius, stepDepth) {
+    const clampedX = Math.max(68, Math.min(W - 40, cx));
+    for (let i = 0; i <= DENT_COLS; i++) {
+      const gx = (i / DENT_COLS) * W;
+      if (gx < 54) continue;
+      const dist = Math.abs(gx - clampedX);
+      if (dist < radius) targetGroundDents[i] = Math.min(104, targetGroundDents[i] + stepDepth * 0.5 * (1 + Math.cos((dist / radius) * Math.PI)));
+    }
+    stepRingMarks.push({ x: clampedX, width: Math.min(92, radius * 1.15), depthAtCreation: getTargetGroundDentAt(clampedX) });
+    if (stepRingMarks.length > 45) stepRingMarks.shift();
+  }
+
+  function spawnSidewaysBlackCracks(originX, addCount = 2, lengthScale = 1.0) {
+    const cx = Math.max(68, Math.min(W - 36, originX));
+    cracks.forEach(cr => {
+      if (Math.abs(cr.originX - cx) < 150 && cr.nodes.length < 11) {
+        const last = cr.nodes[cr.nodes.length - 1];
+        const nx = Math.max(62, Math.min(W - 22, last.x + cr.dir * (20 + Math.random() * 16) * lengthScale));
+        const nd = Math.min(96, Math.max(10, last.depthOffset + (Math.random() - 0.18) * 11));
+        if (Math.abs(nx - last.x) > 5) {
+          cr.nodes.push({ x: nx, depthOffset: nd });
+          cr.growAnim = Math.min(cr.growAnim, 0.78);
+          if (cr.twigs.length < 4 && Math.random() < 0.75) {
+            cr.twigs.push({ nodeIdx: cr.nodes.length - 2, dx: cr.dir * (12 + Math.random() * 14), dy: (Math.random() < 0.5 ? 1 : -1) * (8 + Math.random() * 10) });
+          }
+        }
+      }
+    });
+    const existingHere = cracks.filter(c => Math.abs(c.originX - cx) < 75).length;
+    for (let c = 0; c < addCount; c++) {
+      let dir = addCount === 2 ? (c === 0 ? -1 : 1) : (nextCrackDirToggle *= -1);
+      if (cx < 120) dir = 1;
+      if (cx > W - 100) dir = -1;
+      const tierOffset = 8 + ((existingHere + c) % 5) * 12 + Math.random() * 5;
+      const nodes = [{ x: cx, depthOffset: tierOffset }];
+      let curX = cx, curDepth = tierOffset;
+      const segCount = 4 + Math.floor(Math.random() * 2);
+      for (let s = 0; s < segCount; s++) {
+        curX = Math.max(62, Math.min(W - 22, curX + dir * (18 + Math.random() * 16) * lengthScale));
+        curDepth = Math.min(98, Math.max(8, curDepth + (s % 2 === 0 ? 1 : -0.45) * (4 + Math.random() * 7)));
+        nodes.push({ x: curX, depthOffset: curDepth });
+      }
+      const twigs = [{ nodeIdx: 2, dx: dir * (12 + Math.random() * 12), dy: 8 + Math.random() * 10 }];
+      if (segCount >= 4) twigs.push({ nodeIdx: 3, dx: dir * (10 + Math.random() * 12), dy: -(6 + Math.random() * 8) });
+      cracks.push({ originX: cx, dir, nodes, twigs, growAnim: 0.12 });
+    }
+    if (cracks.length > 85) cracks.shift();
+  }
+
+  function addTruckBedDentAndCrack(truck, relX, addDepth = 7) {
+    const clampedRelX = Math.max(truck.bedLocalX + 14, Math.min(truck.bedLocalX + truck.bedLocalW - 14, relX));
+    const nearDent = truck.bedDents.find(bd => Math.abs(bd.relX - clampedRelX) < 26);
+    if (nearDent) nearDent.targetDepth = Math.min(26, nearDent.targetDepth + addDepth);
+    else truck.bedDents.push({ relX: clampedRelX, depth: 2, targetDepth: Math.min(26, 8 + addDepth) });
+    const count = 1 + (truck.bedCracks.length % 2);
+    for (let i = 0; i < count; i++) {
+      const dir = i === 0 ? (Math.random() < 0.5 ? -1 : 1) : -1;
+      const pts = [{ dx: 0, dy: 2 }];
+      let px = 0, py = 2;
+      for (let s = 0; s < 3; s++) {
+        px += dir * (11 + Math.random() * 10);
+        py += (s % 2 === 0 ? 1 : -0.3) * (3 + Math.random() * 4);
+        pts.push({ dx: px, dy: Math.min(18, Math.max(1, py)) });
+      }
+      truck.bedCracks.push({ relX: clampedRelX, pts });
+    }
+    if (truck.bedCracks.length > 36) truck.bedCracks.shift();
+  }
+
+  function addSunkenShadow(x, depth, typeId) {
+    sunkenShadows.push({ x: Math.max(70, Math.min(W - 36, x)), depth: Math.min(92, Math.max(18, depth)), typeId });
+    if (sunkenShadows.length > 30) sunkenShadows.shift();
+  }
+
+  function spawnLargeTinyRipples(x, y, scale = 1.0) {
+    for (let k = 0; k < 3; k++) {
+      strainRipples.push({
+        x, y, rx: 16 + k * 8, ry: 8 + k * 4, maxRx: (135 + k * 34) * scale, maxRy: (62 + k * 16) * scale,
+        alpha: 1.0 - k * 0.14, lw: (4.8 - k * 1.0) * Math.min(1.3, scale), delay: k * 4
+      });
+    }
+  }
+
+  function spawnAmbientTinyRipple(x, y) {
+    strainRipples.push({ x, y, rx: 14, ry: 6, maxRx: 52, maxRy: 22, alpha: 0.7, lw: 2.2, delay: 0 });
+  }
+
+  function spawnDust(x, y, count, intensity = 1) {
+    const n = Math.min(44, Math.floor(count * (1 + Math.min(1.3, totalSinkAccum / 160))));
+    for (let i = 0; i < n; i++) {
+      const side = i % 2 === 0 ? -1 : 1;
+      particles.push({
+        kind: 'dust', x: x + (Math.random() - 0.5) * 32, y: y + (Math.random() - 0.5) * 8,
+        vx: side * (1.8 + Math.random() * 5.2) * intensity, vy: -(1.4 + Math.random() * 4.2) * intensity,
+        r: (7 + Math.random() * 13) * Math.min(1.65, 0.85 + intensity * 0.35), life: 1.0, decay: 0.018 + Math.random() * 0.016,
+        color: i % 3 === 0 ? '#e0c097' : (i % 2 === 0 ? '#c8a273' : '#9c784c')
+      });
+    }
+  }
+
+  function spawnTruckSmoke(x, y, count = 2, dirX = 0) {
+    for (let i = 0; i < count; i++) {
+      particles.push({
+        kind: 'smoke', x: x + (Math.random() - 0.5) * 14, y: y + (Math.random() - 0.5) * 8,
+        vx: dirX + (Math.random() - 0.5) * 1.4, vy: -(1.2 + Math.random() * 1.6),
+        r: 9 + Math.random() * 9, life: 1.0, decay: 0.016 + Math.random() * 0.012, color: i % 2 === 0 ? '#cfd8dc' : '#90a4ae'
+      });
+    }
+  }
+
+  function spawnWindSwirl(x, y, vx, vy) {
+    for (let i = 0; i < 12; i++) {
+      particles.push({
+        kind: 'wind', x: x + (Math.random() - 0.5) * 110, y: y + (Math.random() - 0.5) * 110,
+        vx: vx * 0.35 + (Math.random() - 0.5) * 3, vy: vy * 0.35 + (Math.random() - 0.5) * 3,
+        r: 16 + Math.random() * 24, rot: Math.random() * Math.PI * 2, life: 1.0, decay: 0.025 + Math.random() * 0.015
+      });
+    }
+  }
+
+  function spawnSparkles(x, y, color = '#ffe066') {
+    for (let i = 0; i < 14; i++) {
+      const a = (Math.PI * 2 * i) / 14 + Math.random() * 0.3, spd = 2 + Math.random() * 4.5;
+      particles.push({ kind: 'spark', x, y, vx: Math.cos(a) * spd, vy: Math.sin(a) * spd, r: 3 + Math.random() * 4, life: 1.0, decay: 0.028, color });
+    }
+  }
+
+  function spawnFluffBurst(x, y, count = 14) {
+    for (let i = 0; i < count; i++) {
+      const a = (Math.PI * 2 * i) / count + (Math.random() - 0.5) * 0.4, spd = 1.6 + Math.random() * 4.2;
+      particles.push({
+        kind: 'fluff', x: x + (Math.random() - 0.5) * 40, y: y + (Math.random() - 0.5) * 40,
+        vx: Math.cos(a) * spd, vy: Math.sin(a) * spd - 1.2,
+        r: 6 + Math.random() * 3.5, rot: (Math.random() - 0.5) * 0.6, life: 1.0, decay: 0.012 + Math.random() * 0.008
+      });
+    }
+  }
+
+  function drawFluffSeedShape(sz) {
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.88)'; ctx.lineWidth = 1.4; ctx.lineCap = 'round';
+    for (let k = -2; k <= 2; k++) {
+      const rayA = -Math.PI * 0.5 + k * 0.34;
+      ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(Math.cos(rayA) * sz * 1.45, Math.sin(rayA) * sz * 1.45); ctx.stroke();
+    }
+    fillCircle(0, -sz * 0.95, sz * 0.75, 'rgba(255, 255, 255, 0.74)');
+    ctx.strokeStyle = 'rgba(245, 236, 210, 0.85)'; ctx.lineWidth = 1.3;
+    ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(0, sz * 1.25); ctx.stroke();
+    fillEllipse(0, sz * 1.35, 1.6, 2.6, 0, 'rgba(180, 145, 95, 0.85)');
+  }
+
+  function getSkyFloatingHuges() {
+    return items.filter(it => it.def.cat === 'huge' && !it.grabbed && it.onTruck < 0 && !it.thrownByPlayer && !it.isFossilAscending && !it.cloudChainState);
+  }
+
+  function launchItemOutwardFromChain(it, refX, refY) {
+    const outX = it.x - W * 0.5, outY = it.y - 380;
+    const dx = (it.x - refX) * 0.6 + outX * 0.4;
+    const dy = Math.min(-45, (it.y - refY) * 0.5 + outY * 0.5 - 70);
+    const len = Math.max(1, Math.hypot(dx, dy));
+    it.cloudChainState = 'flying';
+    it.cloudTarget = null;
+    it.thrownByPlayer = true;
+    it.isChainBonus = true;
+    it.vx = (dx / len) * 16.5;
+    it.vy = Math.min(-8.5, (dy / len) * 16.5);
+    it.va = (it.vx >= 0 ? 1 : -1) * 0.16;
+    it.bounceSquash = 1.34;
+    spawnFluffBurst(it.x, it.y, 14);
+    spawnWindSwirl(it.x, it.y, it.vx * 0.5, it.vy * 0.5);
+    spawnSparkles(it.x, it.y, '#fff59d');
+  }
+
+  function triggerSkyGyuGyuCloudChain(startItem) {
+    const pool = getSkyFloatingHuges();
+    if (pool.length < 5) return false;
+    const remaining = pool.filter(it => it !== startItem);
+    const ordered = [startItem];
+    let cur = startItem;
+    while (remaining.length > 0) {
+      let bestIdx = 0, bestD = Infinity;
+      for (let i = 0; i < remaining.length; i++) {
+        const d = Math.hypot(remaining[i].x - cur.x, remaining[i].y - cur.y);
+        if (d < bestD) { bestD = d; bestIdx = i; }
+      }
+      cur = remaining.splice(bestIdx, 1)[0];
+      ordered.push(cur);
+    }
+
+    for (let i = 0; i < ordered.length; i++) {
+      ordered[i].cloudChainState = i === 0 ? 'homing' : 'waiting';
+      ordered[i].cloudTarget = i + 1 < ordered.length ? ordered[i + 1] : null;
+      ordered[i].cloudStep = i;
+      ordered[i].isChainBonus = true;
+      ordered[i].onTruck = -1;
+      ordered[i].onGround = false;
+      ordered[i].floatingInSky = true;
+    }
+    ordered[0].bounceSquash = 1.32;
+    Sound.playBoing(1.1);
+    Sound.playFeather(1.05);
+    spawnFluffBurst(startItem.x, startItem.y, 16);
+    spawnSparkles(startItem.x, startItem.y, '#fff9c4');
+    collectionGlowTimer = Math.max(collectionGlowTimer, 180);
+    return true;
+  }
+
+  function rebuildCrackNetwork() {
+    networkEdges.length = 0;
+    networkClusters.length = 0;
+    const n = crackNodes.length;
+    if (!n) return;
+    const adj = Array.from({ length: n }, () => []);
+    for (let i = 0; i < n; i++) {
+      for (let j = i + 1; j < n; j++) {
+        if (Math.abs(crackNodes[i].x - crackNodes[j].x) <= NETWORK_LINK_DIST) {
+          adj[i].push(j); adj[j].push(i);
+          networkEdges.push({ a: crackNodes[i], b: crackNodes[j], seed: (crackNodes[i].id * 37 + crackNodes[j].id * 17) % 100 });
+        }
+      }
+    }
+    const visited = new Uint8Array(n);
+    for (let i = 0; i < n; i++) {
+      if (visited[i]) continue;
+      const comp = [], q = [i];
+      visited[i] = 1;
+      while (q.length) {
+        const cur = q.shift();
+        comp.push(crackNodes[cur]);
+        for (const nb of adj[cur]) if (!visited[nb]) { visited[nb] = 1; q.push(nb); }
+      }
+      if (comp.length >= 2) {
+        comp.sort((p, r) => p.x - r.x);
+        networkClusters.push({ nodes: comp, count: comp.length, cx: comp.reduce((s, p) => s + p.x, 0) / comp.length });
+      }
+    }
+  }
+
+  function triggerMolePopBounce(centerX) {
+    const cx = Math.max(90, Math.min(W - 90, centerX)), gy = getGroundYAt(cx);
+    leapingMoles.push({ x: cx, y: gy + 26, vx: (Math.random() - 0.5) * 2.2, vy: -13.5, startY: gy + 32, rot: 0, phase: 0 });
+    Sound.playBoing(1.35); Sound.playHeavyImpact(1.05);
+    spawnDust(cx, gy, 24, 1.35); spawnSparkles(cx, gy - 25, '#ffd54f');
+    screenShake = Math.max(screenShake, 14);
+    items.forEach(it => {
+      if (it.grabbed || it.def.cat !== 'tiny') return;
+      if ((it.onGround || it.onTruck < 0) && Math.abs(it.x - cx) < 290) {
+        const spread = Math.abs(it.x - cx) < 16 ? (Math.random() < 0.5 ? -1 : 1) : (it.x >= cx ? 1 : -1);
+        it.onGround = false; it.onTruck = -1; it.hasPendingSink = false;
+        it.vx = spread * (5.2 + Math.random() * 5.0);
+        it.vy = -(12.5 + Math.random() * 4.5);
+        it.va = spread * 0.22; it.shudderTick = 16;
+      }
+    });
+  }
+
+  function triggerGiantFossilEmergence(cluster) {
+    const cx = Math.max(170, Math.min(W - 170, cluster.cx)), gy = getGroundYAt(cx);
+    const removeIds = new Set(cluster.nodes.map(nd => nd.id));
+    for (let i = crackNodes.length - 1; i >= 0; i--) if (removeIds.has(crackNodes[i].id)) crackNodes.splice(i, 1);
+    rebuildCrackNetwork();
+
+    groundChasms.push({ x: cx, openAnim: 0.05, life: 1.0, width: 220 });
+    Sound.playFossilEmerge();
+    screenShake = 26;
+    spawnDust(cx - 60, gy, 26, 1.6); spawnDust(cx + 60, gy, 26, 1.6);
+    spawnSparkles(cx, gy - 30, '#fff59d'); spawnWindSwirl(cx, gy - 60, 0, -7);
+
+    const fossilDef = CATALOG.find(c => c.id === 'dino_fossil');
+    const fossilItem = createItem(fossilDef, cx, gy + 40, -1, -0.18);
+    fossilItem.y = gy + 36; fossilItem.vx = (Math.random() - 0.5) * 2.2; fossilItem.vy = -5.4; fossilItem.va = -0.012;
+    fossilItem.thrownByPlayer = true; fossilItem.isFossilAscending = true;
+    items.push(fossilItem);
+
+    items.forEach(other => {
+      if (other !== fossilItem && !other.grabbed && Math.abs(other.x - cx) < 260) {
+        if (other.def.cat === 'tiny' && other.onGround) {
+          const d = other.x >= cx ? 1 : -1;
+          other.onGround = false; other.vx = d * (4 + Math.random() * 4); other.vy = -(10 + Math.random() * 3);
+        } else if (other.def.cat !== 'tiny') {
+          other.onTruck = -1; other.onGround = false; other.vy -= 5.5;
+        }
+      }
+    });
+    addProgress(6);
+  }
+
+  function registerGroundCrackNode(x) {
+    const cx = Math.max(68, Math.min(W - 36, x));
+    const nearExisting = crackNodes.find(nd => Math.abs(nd.x - cx) < 24);
+    if (nearExisting) nearExisting.pulse = 1.5;
+    else { crackNodes.push({ id: nextNodeId++, x: cx, pulse: 1.6 }); if (crackNodes.length > 24) crackNodes.shift(); }
+    rebuildCrackNetwork();
+
+    const hitCluster = networkClusters.find(cl => cl.nodes.some(nd => Math.abs(nd.x - cx) < 28));
+    if (!hitCluster) return;
+    Sound.playChainPing(hitCluster.count);
+
+    if (hitCluster.count >= 6) { triggerGiantFossilEmergence(hitCluster); return; }
+    if (hitCluster.count >= 3) {
+      const key = hitCluster.nodes.slice(0, 3).map(nd => nd.id).sort((a, b) => a - b).join('-');
+      if (!triggeredMole3Sets.has(key)) { triggeredMole3Sets.add(key); triggerMolePopBounce(hitCluster.cx); }
+    }
+  }
+
+  function addProgress(amount) {
+    playProgress += amount;
+    let nextMax = maxUnlockedStage;
+    for (let s = 3; s >= 0; s--) if (playProgress >= STAGE_THRESHOLDS[s]) { nextMax = Math.max(nextMax, s); break; }
+    if (nextMax > maxUnlockedStage) {
+      for (let st = maxUnlockedStage + 1; st <= nextMax; st++) spawnStageSpecialItems(st);
+      maxUnlockedStage = nextMax; stage = nextMax;
+      Sound.playStageChange(); spawnSparkles(160, 48, '#fff380');
+      if (stage === 3) for (let i = 0; i < 3; i++) spawnShootingStar();
+    }
+  }
+
+  function spawnShootingStar() {
+    shootingStars.push({ x: 150 + Math.random() * 900, y: 30 + Math.random() * 160, vx: 7 + Math.random() * 5, vy: 2.5 + Math.random() * 2, life: 1.0 });
+  }
+
+  function getTruckLocalDentAt(truck, relX) {
+    let dentOffset = 0;
+    truck.bedDents.forEach(bd => {
+      const d = Math.abs(relX - bd.relX);
+      if (d < 38) dentOffset = Math.min(26, dentOffset + bd.depth * 0.5 * (1 + Math.cos((d / 38) * Math.PI)));
+    });
+    return dentOffset;
+  }
+
+  function getTruckBedSurface(truck, worldX) {
+    const baseBedY = GROUND_Y + truck.sink + truck.floatLift + truck.bedFloatLift + truck.bedHeightOffset + truck.bounceAnim;
+    const dx = worldX - truck.x;
+    return baseBedY + Math.tan(truck.tilt) * dx + getTruckLocalDentAt(truck, dx) * 0.75;
+  }
+
+  const isWithinTruckBedX = (truck, worldX, margin = 16) => worldX >= truck.x + truck.bedLocalX - margin && worldX <= truck.x + truck.bedLocalX + truck.bedLocalW + margin;
+
+  function getItemSafeBounds(def) {
+    const rad = Math.hypot(def.w, def.h) * 0.46;
+    const padX = Math.max(def.w * 0.55, rad) + 14, padY = Math.max(def.h * 0.52, rad * 0.92) + 14;
+    return { minX: padX, maxX: W - padX, minY: Math.max(92, padY), maxY: Math.min(500, GROUND_Y - padY - 30) };
+  }
+
+  function findNonOverlappingPos(cat, w, h, preferSky = false) {
+    const safe = getItemSafeBounds({ w, h });
+    for (let attempt = 0; attempt < 28; attempt++) {
+      let cx, cy;
+      if (cat === 'huge' || preferSky) {
+        cx = safe.minX + Math.random() * Math.max(40, safe.maxX - safe.minX);
+        cy = safe.minY + Math.random() * Math.max(30, safe.maxY - safe.minY);
+        if (cx < 340 && cy < safe.minY + 45) cy = Math.min(safe.maxY, safe.minY + 55 + Math.random() * 55);
+      } else if (cat === 'tiny') {
+        const tinyBankSpots = [88, 134, 178, 558, 612, 668, 722, 1122, 1176, 1226];
+        cx = tinyBankSpots[attempt % tinyBankSpots.length] + (Math.random() - 0.5) * 18;
+        cy = getBaseGroundSurfaceAt(cx) - h * 0.17;
+      } else {
+        const medSpots = [135, 595, 685, 1165];
+        cx = medSpots[attempt % medSpots.length] + (Math.random() - 0.5) * 24;
+        cy = getGroundYAt(cx) - h * 0.5;
+      }
+      const clash = items.some(other => Math.abs(cx - other.x) < (w + other.def.w) * 0.5 + 16 && Math.abs(cy - other.y) < (h + other.def.h) * 0.5 + 16);
+      if (!clash) return { x: cx, y: cy };
+    }
+    if (cat === 'huge' || preferSky) return { x: Math.max(safe.minX, Math.min(safe.maxX, 640 + (Math.random() - 0.5) * 220)), y: Math.max(safe.minY, Math.min(safe.maxY, 275)) };
+    return { x: 640 + (Math.random() - 0.5) * 110, y: getBaseGroundSurfaceAt(640) - h * 0.17 };
+  }
+
+  function randomHugeTiltAngle(indexHint = -1) {
+    const presets = [-0.42, 0.36, -0.31, 0.44, -0.38, 0.29, -0.46, 0.34];
+    return indexHint >= 0 ? presets[indexHint % presets.length] : (Math.random() < 0.5 ? -1 : 1) * (0.26 + Math.random() * 0.24);
+  }
+
+  function createItem(def, x, y, onTruckId = -1, baseTilt = null) {
+    const safe = getItemSafeBounds(def);
+    const clampedX = def.cat === 'huge' && onTruckId < 0 ? Math.max(safe.minX, Math.min(safe.maxX, x)) : x;
+    const clampedY = def.cat === 'huge' && onTruckId < 0 ? Math.max(safe.minY, Math.min(safe.maxY, y)) : y;
+    const tiltVal = def.cat === 'huge' ? (baseTilt !== null ? baseTilt : randomHugeTiltAngle()) : 0;
+    const fluffSeeds = def.cat === 'huge' ? Array.from({ length: 6 }, (_, idx) => ({
+      baseAng: (Math.PI * 2 * idx) / 6 + Math.random() * 0.5, distRatio: 0.54 + (idx % 3) * 0.1 + Math.random() * 0.06,
+      spd: (idx % 2 === 0 ? 1 : -1) * (0.008 + Math.random() * 0.006), bobOffset: Math.random() * Math.PI * 2, size: 5.5 + (idx % 2) * 2.2
+    })) : null;
+
+    return {
+      uid: nextUid++, def, x: clampedX, y: clampedY, hoverX: clampedX, hoverY: clampedY, baseTilt: tiltVal,
+      vx: 0, vy: 0, angle: tiltVal, va: 0, spinBoost: 0, fluffSeeds, onTruck: onTruckId,
+      bedOffsetX: onTruckId >= 0 ? x - trucks[onTruckId].x : 0, onGround: false, floatingInSky: def.cat === 'huge' && onTruckId < 0,
+      grabbed: false, floatPhase: Math.random() * Math.PI * 2, scaleAnim: 1, bounceSquash: 1, thrownByPlayer: false, isFossilAscending: false,
+      cloudChainState: null, cloudTarget: null, cloudStep: 0, isChainBonus: false,
+      hasPendingSink: false, embedOffset: 0, shudderTick: 0, rippleTick: Math.floor(Math.random() * 50)
+    };
+  }
+
+  function spawnStageSpecialItems(st) {
+    CATALOG.filter(c => c.stage === st).forEach(def => {
+      if (def.cat === 'huge') {
+        const pos = findNonOverlappingPos('huge', def.w, def.h, true);
+        const it = createItem(def, pos.x, pos.y);
+        it.y = Math.max(getItemSafeBounds(def).minY, pos.y - 35);
+        it.hoverX = pos.x; it.hoverY = pos.y; it.floatingInSky = true; it.vy = 1.2;
+        items.push(it); spawnSparkles(it.x, it.y, '#fff59d');
+      } else {
+        const pos = findNonOverlappingPos(def.cat, def.w, def.h, false);
+        const it = createItem(def, pos.x, pos.y);
+        it.onGround = true; items.push(it); spawnSparkles(pos.x, pos.y, '#fff59d');
+      }
+    });
+  }
+
+  function initItems() {
+    const byId = id => CATALOG.find(c => c.id === id);
+    [
+      { def: byId('dino'), x: 165, y: 355, tilt: -0.36 }, { def: byId('building'), x: 385, y: 278, tilt: 0.29 },
+      { def: byId('piano'), x: 590, y: 182, tilt: -0.44 }, { def: byId('bus'), x: 810, y: 342, tilt: 0.38 },
+      { def: byId('elephant'), x: 1020, y: 196, tilt: -0.33 }, { def: byId('fridge'), x: 1172, y: 385, tilt: 0.43 }
+    ].forEach(cfg => { const it = createItem(cfg.def, cfg.x, cfg.y, -1, cfg.tilt); it.floatingInSky = true; items.push(it); });
+    [{ def: byId('sofa'), x: 132 }, { def: byId('watermelon'), x: 640 }, { def: byId('crate'), x: 1168 }].forEach(cfg => {
+      const mItem = createItem(cfg.def, cfg.x, getBaseGroundSurfaceAt(cfg.x) - cfg.def.h * 0.5, -1);
+      mItem.onGround = true; items.push(mItem);
+    });
+    [
+      { def: byId('marble'), x: 86 }, { def: byId('button'), x: 178 }, { def: byId('bean'), x: 556 },
+      { def: byId('screw'), x: 724 }, { def: byId('acorn'), x: 1118 }, { def: byId('pebble'), x: 1222 }
+    ].forEach(cfg => {
+      const it = createItem(cfg.def, cfg.x, getBaseGroundSurfaceAt(cfg.x) - cfg.def.h * 0.17, -1);
+      it.onGround = true; items.push(it);
+    });
+  }
+
+  function maintainItemPopulation() {
+    if (items.some(it => it.cloudChainState)) return;
+    const available = CATALOG.filter(c => c.stage <= maxUnlockedStage);
+    const countCat = cat => items.filter(i => i.def.cat === cat).length;
+    let neededCat = countCat('huge') < 6 ? 'huge' : countCat('tiny') < 6 ? 'tiny' : countCat('medium') < 3 ? 'medium' : items.length < 15 ? 'huge' : null;
+    if (!neededCat || items.length >= 18) return;
+
+    const pool = available.filter(c => c.cat === neededCat);
+    if (!pool.length) return;
+    spawnBagIndex = (spawnBagIndex + 1) % pool.length;
+    let chosen = pool[spawnBagIndex];
+    for (let k = 0; k < pool.length; k++) {
+      const cand = pool[(spawnBagIndex + k) % pool.length];
+      if (!items.some(it => it.def.id === cand.id)) { chosen = cand; break; }
+    }
+    const pos = findNonOverlappingPos(chosen.cat, chosen.w, chosen.h, chosen.cat === 'huge');
+    if (chosen.cat === 'huge') {
+      const newItem = createItem(chosen, pos.x, Math.max(getItemSafeBounds(chosen).minY, pos.y - 25));
+      newItem.hoverX = pos.x; newItem.hoverY = pos.y; newItem.floatingInSky = true; newItem.vy = 0.8;
+      items.push(newItem);
+    } else if (chosen.cat === 'tiny') {
+      const newItem = createItem(chosen, pos.x, pos.y);
+      newItem.onGround = true; items.push(newItem);
+      spawnAmbientTinyRipple(pos.x, pos.y + chosen.h * 0.25);
+    } else {
+      const newItem = createItem(chosen, pos.x, 80);
+      newItem.vy = 2.0; items.push(newItem);
+    }
+  }
+
+  function triggerWindChain(sourceItem, powerVx, powerVy) {
+    Sound.playFeather(0.95 + Math.random() * 0.25);
+    spawnWindSwirl(sourceItem.x, sourceItem.y, powerVx, powerVy);
+    items.forEach(other => {
+      if (other === sourceItem || other.grabbed || other.def.cat === 'tiny' || other.cloudChainState) return;
+      const dist = Math.hypot(other.x - sourceItem.x, other.y - sourceItem.y);
+      if (dist < 380) {
+        const factor = (1 - dist / 380) * (other.def.cat === 'huge' ? 1.0 : 0.6);
+        other.onTruck = -1; other.onGround = false;
+        if (other.def.cat === 'huge') other.floatingInSky = true;
+        other.vx += powerVx * 0.45 * factor + (Math.random() - 0.5) * 3.0;
+        other.vy += Math.min(-2.0, powerVy * 0.42 * factor) - 2.2 * factor;
+        other.va += (Math.random() - 0.5) * 0.05;
+      }
+    });
+  }
+
+  function triggerHeavyTruckSink(truck, tinyItem) {
+    const accumBonus = 1 + Math.min(1.3, totalSinkAccum / 140), stepDepth = 20;
+    truck.sinkSteps += 1; truck.targetSink = Math.min(92, truck.targetSink + stepDepth); truck.bounceAnim = 8;
+    totalSinkAccum += stepDepth;
+    tinyItem.embedOffset = Math.min(8, tinyItem.embedOffset + 2.5); tinyItem.shudderTick = 22;
+
+    const relX = tinyItem.x - truck.x;
+    const tiltDelta = Math.abs(relX) < 18 ? (truck.kind === 'flatbed' ? -0.095 : 0.095) : (relX / 130) * 0.11;
+    truck.targetTilt = Math.max(-0.24, Math.min(0.24, truck.targetTilt + tiltDelta));
+
+    addTruckBedDentAndCrack(truck, relX, 9);
+    addSteppedGroundDent(tinyItem.x, 76, 22); addSteppedGroundDent(truck.x, 145, 10);
+    spawnSidewaysBlackCracks(tinyItem.x, Math.random() < 0.7 ? 2 : 1, 1.05 * Math.min(1.35, accumBonus));
+    addSunkenShadow(tinyItem.x, 22 + truck.targetSink * 0.75, tinyItem.def.id);
+    advanceDepthGauge(8);
+
+    const gy = getGroundYAt(tinyItem.x);
+    spawnLargeTinyRipples(tinyItem.x, tinyItem.y, 1.15);
+    screenShake = Math.min(24, (11 + truck.sinkSteps * 1.8) * accumBonus);
+    spawnDust(tinyItem.x, tinyItem.y + 10, 14, accumBonus); spawnDust(tinyItem.x, gy, 16, accumBonus);
+    spawnDust(truck.x - 95, getGroundYAt(truck.x - 95), 10, accumBonus * 0.85);
+    spawnDust(truck.x + 95, getGroundYAt(truck.x + 95), 10, accumBonus * 0.85);
+    spawnTruckSmoke(truck.kind === 'flatbed' ? truck.x + 150 : truck.x - 150, GROUND_Y + truck.sink - 108, 9, truck.kind === 'flatbed' ? 1.2 : -1.2);
+    Sound.playHeavyImpact(accumBonus);
+
+    const slideDir = truck.targetTilt >= 0 ? 1 : -1;
+    items.forEach(other => {
+      if (other === tinyItem || other.grabbed || other.cloudChainState) return;
+      if (other.def.cat === 'tiny') { if (other.onTruck === truck.id) other.shudderTick = 12; return; }
+      if (other.onTruck === truck.id || Math.abs(other.x - truck.x) < 280) {
+        const wasOnTruck = other.onTruck === truck.id;
+        other.onTruck = -1; other.onGround = false;
+        if (other.def.cat === 'huge') {
+          other.floatingInSky = true;
+          const safe = getItemSafeBounds(other.def);
+          other.hoverY = Math.max(safe.minY, Math.min(safe.maxY, other.y - 70));
+          other.vy = wasOnTruck ? -6.2 : -3.8;
+          other.vx = slideDir * (wasOnTruck ? 4.8 : 2.8) + (other.x - truck.x) * 0.02;
+          other.va = slideDir * 0.06;
+        } else {
+          other.vy = -(6.5 + Math.random() * 2.5); other.vx = slideDir * (4.8 + Math.random() * 2.5); other.va = slideDir * 0.05;
+        }
+      }
+    });
+    dog.state = 'curious'; dog.timer = 130; cat.state = 'curious'; cat.timer = 130;
+    mole.peek = 1.0; mole.timer = 110;
+    addProgress(5);
+  }
+
+  function triggerHeavyGroundSink(tinyItem) {
+    const accumBonus = 1 + Math.min(1.3, totalSinkAccum / 150), stepDent = 24;
+    totalSinkAccum += stepDent;
+    tinyItem.embedOffset = Math.min(6, tinyItem.embedOffset + 1.5); tinyItem.shudderTick = 18;
+
+    addSteppedGroundDent(tinyItem.x, 66, stepDent);
+    spawnSidewaysBlackCracks(tinyItem.x, Math.random() < 0.7 ? 2 : 1, 1.05 * Math.min(1.35, accumBonus));
+    addSunkenShadow(tinyItem.x, 22 + getTargetGroundDentAt(tinyItem.x) * 0.8, tinyItem.def.id);
+    advanceDepthGauge(7);
+
+    const gy = getGroundYAt(tinyItem.x);
+    spawnLargeTinyRipples(tinyItem.x, tinyItem.y, 1.1);
+    spawnDust(tinyItem.x, gy, 20, accumBonus);
+    screenShake = Math.min(22, 11 * accumBonus);
+    Sound.playHeavyImpact(accumBonus * 0.95);
+
+    items.forEach(other => {
+      if (other !== tinyItem && !other.grabbed && !other.cloudChainState && other.def.cat !== 'tiny' && other.onTruck < 0) {
+        const dist = Math.hypot(other.x - tinyItem.x, other.y - tinyItem.y);
+        if (dist < 260) { other.vy -= 3.6 * (1 - dist / 260) + 1.0; other.onGround = false; }
+      }
+    });
+    dog.state = 'curious'; dog.timer = 110; cat.state = 'curious'; cat.timer = 110;
+    addProgress(4);
+    registerGroundCrackNode(tinyItem.x);
+  }
+
+  function triggerIdleTinySelfSink() {
+    const restingTinies = items.filter(it => it.def.cat === 'tiny' && !it.grabbed && (it.onGround || it.onTruck >= 0));
+    if (!restingTinies.length) return;
+    idleSelfSinkCursor = (idleSelfSinkCursor + 1) % restingTinies.length;
+    let chosen = restingTinies[idleSelfSinkCursor];
+    for (let k = 0; k < restingTinies.length; k++) {
+      const cand = restingTinies[(idleSelfSinkCursor + k) % restingTinies.length];
+      if (getTargetGroundDentAt(cand.x) < 92) { chosen = cand; break; }
+    }
+    chosen.shudderTick = 22; chosen.embedOffset = Math.min(7, chosen.embedOffset + 1.0);
+    totalSinkAccum += 10;
+    if (chosen.onTruck >= 0) {
+      const tr = trucks[chosen.onTruck];
+      tr.targetSink = Math.min(92, tr.targetSink + 9); tr.bounceAnim = 3.5;
+      addTruckBedDentAndCrack(tr, chosen.x - tr.x, 5); addSteppedGroundDent(chosen.x, 72, 11);
+    } else addSteppedGroundDent(chosen.x, 60, 12);
+    spawnSidewaysBlackCracks(chosen.x, 1, 0.85);
+    advanceDepthGauge(3.5);
+    spawnLargeTinyRipples(chosen.x, chosen.y, 0.78);
+    spawnDust(chosen.x, getGroundYAt(chosen.x), 9, 0.72);
+    screenShake = Math.max(screenShake, 4.8);
+    Sound.playCreak(1.3);
+    addProgress(1.0);
+  }
+
+  function registerSkyCollection(item, speed, fromChain = false) {
+    const isFossil = item.def.id === 'dino_fossil';
+    const meters = isFossil ? 777 : Math.min(999, Math.max(25, Math.round(speed * 28 + (fromChain ? 140 : 0) + Math.random() * 35)));
+    const feathers = (fromChain || meters > 320) ? 3 : meters > 160 ? 2 : 1;
+    skyCollection.unshift({ typeId: item.def.id, distanceMeters: meters, feathers, popAnim: fromChain ? 1.65 : 1.45, shineTimer: fromChain ? 240 : 0 });
+    if (skyCollection.length > 12) skyCollection.pop();
+    if (fromChain) collectionGlowTimer = Math.max(collectionGlowTimer, 240);
+    Sound.playCollection();
+    spawnSparkles(Math.max(90, Math.min(W - 90, item.x)), 95, '#fff380');
+    addProgress(fromChain ? 2.2 : 3.5);
+  }
+
+  const pointer = { active: false, id: null, x: 0, y: 0, startX: 0, startY: 0, lastX: 0, lastY: 0, vx: 0, vy: 0, startTime: 0, grabbedItem: null, wasOnTruck: -1 };
+  const toWorldCoords = (cx, cy) => ({ x: (cx - viewOffsetX) / viewScale, y: (cy - viewOffsetY) / viewScale });
+
+  function findBestItemToGrab(px, py) {
+    let bestTiny = null, bestTinyDist = 64;
+    for (let i = items.length - 1; i >= 0; i--) {
+      const it = items[i];
+      if (it.def.cat !== 'tiny') continue;
+      const d = Math.hypot(it.x - px, it.y - py);
+      if (d < bestTinyDist) { bestTinyDist = d; bestTiny = it; }
+    }
+    if (bestTiny) return bestTiny;
+
+    let bestOther = null, bestScore = Infinity;
+    for (let i = items.length - 1; i >= 0; i--) {
+      const it = items[i];
+      if (it.isFossilAscending || it.cloudChainState) continue;
+      if (Math.abs(px - it.x) <= it.def.w * 0.5 + 34 && Math.abs(py - it.y) <= it.def.h * 0.5 + 34) {
+        const d = Math.hypot(px - it.x, py - it.y) / Math.max(60, it.def.w);
+        if (d < bestScore) { bestScore = d; bestOther = it; }
+      }
+    }
+    if (bestOther) return bestOther;
+
+    let fallback = null, fbDist = 110;
+    for (let i = 0; i < items.length; i++) {
+      const it = items[i];
+      if (it.isFossilAscending || it.cloudChainState) continue;
+      const d = Math.hypot(it.x - px, it.y - py);
+      if (d < fbDist) { fbDist = d; fallback = it; }
+    }
+    return fallback;
+  }
+
+  function handlePointerDown(clientX, clientY, id) {
+    Sound.init();
+    const pt = toWorldCoords(clientX, clientY);
+    if (pt.y >= 14 && pt.y <= 78 && pt.x >= 18 && pt.x <= 274) {
+      const idx = Math.floor((pt.x - 24) / 60);
+      if (idx >= 0 && idx <= 3) {
+        stage = idx;
+        if (idx > maxUnlockedStage) {
+          for (let st = maxUnlockedStage + 1; st <= idx; st++) spawnStageSpecialItems(st);
+          maxUnlockedStage = idx;
+        }
+        Sound.playStageChange();
+        spawnSparkles(56 + idx * 60, 44, '#ffe066');
+        return;
+      }
+    }
+    if (pointer.active) return;
+    const target = findBestItemToGrab(pt.x, pt.y);
+    if (!target) {
+      for (const tr of trucks) {
+        if (Math.abs(pt.x - tr.x) < 170 && Math.abs(pt.y - (GROUND_Y + tr.sink + tr.floatLift - 35)) < 95) {
+          tr.bounceAnim = -12; Sound.playBoing(0.85); spawnDust(tr.x, getGroundYAt(tr.x), 8, 0.8);
+          return;
+        }
+      }
+      spawnWindSwirl(pt.x, pt.y, 0, -4); Sound.playFeather(1.1);
+      items.forEach(it => {
+        if (it.def.cat !== 'tiny' && !it.isFossilAscending && !it.cloudChainState && Math.hypot(it.x - pt.x, it.y - pt.y) < 280) {
+          it.onTruck = -1; it.onGround = false;
+          if (it.def.cat === 'huge') it.floatingInSky = true;
+          it.vy -= 3.8; it.vx += (it.x - pt.x) * 0.028;
+        }
+      });
+      return;
+    }
+
+    pointer.active = true; pointer.id = id;
+    pointer.x = pointer.startX = pointer.lastX = pt.x;
+    pointer.y = pointer.startY = pointer.lastY = pt.y;
+    pointer.vx = 0; pointer.vy = 0;
+    pointer.startTime = performance.now();
+    pointer.grabbedItem = target;
+    pointer.wasOnTruck = target.onTruck;
+
+    target.grabbed = true; target.onTruck = -1; target.onGround = false; target.floatingInSky = false;
+    target.embedOffset = 0; target.scaleAnim = 1.12;
+
+    const idx = items.indexOf(target);
+    if (idx >= 0) { items.splice(idx, 1); items.push(target); }
+
+    if (target.def.cat === 'huge') Sound.playFeather(1.0);
+    else if (target.def.cat === 'tiny') {
+      Sound.playCreak(1 + totalSinkAccum / 110);
+      spawnAmbientTinyRipple(target.x, target.y);
+      screenShake = Math.max(screenShake, 2.5);
+    } else Sound.playBoing(1.1);
+  }
+
+  function handlePointerMove(clientX, clientY, id) {
+    if (!pointer.active || pointer.id !== id) return;
+    const pt = toWorldCoords(clientX, clientY);
+    pointer.vx = (pt.x - pointer.lastX) * 0.65 + pointer.vx * 0.35;
+    pointer.vy = (pt.y - pointer.lastY) * 0.65 + pointer.vy * 0.35;
+    pointer.lastX = pointer.x = pt.x; pointer.lastY = pointer.y = pt.y;
+  }
+
+  function handlePointerUp(id) {
+    if (!pointer.active || pointer.id !== id) return;
+    const it = pointer.grabbedItem;
+    const dt = performance.now() - pointer.startTime;
+    const isTap = dt < 280 && Math.hypot(pointer.x - pointer.startX, pointer.y - pointer.startY) < 26;
+
+    if (it) {
+      it.grabbed = false; it.scaleAnim = 1.0;
+      if (it.def.cat === 'huge') {
+        let placedOnTruck = false;
+        if (!isTap && Math.hypot(pointer.vx, pointer.vy) < 6.8) {
+          for (const tr of trucks) {
+            if (isWithinTruckBedX(tr, it.x, 26)) {
+              const bedY = getTruckBedSurface(tr, it.x);
+              if (Math.abs((it.y + it.def.h * 0.5) - bedY) < 135) {
+                it.onTruck = tr.id;
+                it.bedOffsetX = Math.max(tr.bedLocalX + 12, Math.min(tr.bedLocalX + tr.bedLocalW - 12, it.x - tr.x));
+                it.x = tr.x + it.bedOffsetX; it.y = bedY - it.def.h * 0.5;
+                it.vx = it.vy = it.va = it.spinBoost = 0; it.angle = tr.tilt; it.floatingInSky = false;
+                tr.bounceAnim = -10;
+                Sound.playFeather(1.25); spawnWindSwirl(it.x, bedY - 12, 0, -3); addProgress(3);
+                placedOnTruck = true;
+                break;
+              }
+            }
+          }
+        }
+        if (!placedOnTruck) {
+          it.floatingInSky = true;
+          const safe = getItemSafeBounds(it.def);
+          if (isTap) {
+            if (pointer.wasOnTruck < 0 && triggerSkyGyuGyuCloudChain(it)) {
+              pointer.active = false; pointer.id = null; pointer.grabbedItem = null;
+              return;
+            }
+            const spinDir = (pointer.x <= it.x ? 1 : -1) || (Math.random() < 0.5 ? 1 : -1);
+            it.vx = spinDir * (5.2 + Math.random() * 3.8);
+            it.vy = -(7.8 + Math.random() * 2.8);
+            it.va = spinDir * (0.19 + Math.random() * 0.07);
+            it.spinBoost = 1.0; it.baseTilt = randomHugeTiltAngle(); it.thrownByPlayer = false;
+            it.hoverX = Math.max(safe.minX, Math.min(safe.maxX, it.x + it.vx * 18));
+            it.hoverY = Math.max(safe.minY, Math.min(safe.maxY, it.y - 55 + (Math.random() - 0.5) * 40));
+            triggerWindChain(it, it.vx, it.vy);
+            addProgress(1.5);
+          } else {
+            it.vx = Math.max(-28, Math.min(28, pointer.vx * 1.38));
+            it.vy = Math.max(-28, Math.min(18, pointer.vy * 1.38 - 1.8));
+            const spd = Math.hypot(it.vx, it.vy), spinDir = it.vx >= 0 ? 1 : -1;
+            if (spd > 13.5 && (it.y < 140 || it.x < 130 || it.x > W - 130 || it.vy < -11)) {
+              it.va = spinDir * 0.14; it.thrownByPlayer = true;
+              triggerWindChain(it, it.vx, it.vy);
+            } else {
+              if (spd > 3.2) {
+                it.va = spinDir * (0.12 + Math.min(0.12, spd * 0.01));
+                it.spinBoost = 1.0; it.baseTilt = randomHugeTiltAngle();
+                triggerWindChain(it, it.vx, it.vy);
+              }
+              it.hoverX = Math.max(safe.minX, Math.min(safe.maxX, it.x + it.vx * 10));
+              it.hoverY = Math.max(safe.minY, Math.min(safe.maxY, it.y + it.vy * 6));
+              it.thrownByPlayer = false;
+            }
+          }
+        }
+      } else if (it.def.cat === 'tiny') {
+        it.hasPendingSink = true;
+        it.x = Math.max(68, Math.min(W - 36, it.x));
+        if (isTap) {
+          const onTruck = trucks.find(tr => isWithinTruckBedX(tr, it.x, 22));
+          if (onTruck) {
+            it.y = getTruckBedSurface(onTruck, it.x) - it.def.h * 0.5 - 16;
+            it.vx = 0; it.vy = 8;
+          } else {
+            const nearTruck = Math.abs(it.x - trucks[0].x) <= Math.abs(it.x - trucks[1].x) ? trucks[0] : trucks[1];
+            const aimX = nearTruck.x + nearTruck.bedLocalX + nearTruck.bedLocalW * (0.28 + Math.random() * 0.44);
+            it.vx = (aimX - it.x) * 0.044; it.vy = -16.0;
+            Sound.playCreak(1.5);
+          }
+        } else {
+          const targetTruck = trucks.find(tr => isWithinTruckBedX(tr, it.x, 24) && it.y <= GROUND_Y + tr.sink + 28);
+          if (targetTruck) {
+            const bedY = getTruckBedSurface(targetTruck, it.x);
+            if (it.y + it.def.h * 0.5 >= bedY - 8) it.y = bedY - it.def.h * 0.5 - 14;
+            it.vx = pointer.vx * 0.12; it.vy = Math.max(6.5, pointer.vy * 0.25 + 6.5);
+          } else {
+            const gy = getBaseGroundSurfaceAt(it.x);
+            if (it.y + it.def.h * 0.5 >= gy - 10) it.y = gy - it.def.h * 0.5 - 14;
+            it.vx = pointer.vx * 0.18; it.vy = Math.max(6.5, pointer.vy * 0.3 + 6.5);
+          }
+        }
+      } else {
+        if (isTap) {
+          const nearTruck = Math.abs(it.x - trucks[0].x) <= Math.abs(it.x - trucks[1].x) ? trucks[0] : trucks[1];
+          it.vx = (nearTruck.x - it.x) * 0.036; it.vy = -11;
+          Sound.playBoing(1.0);
+        } else {
+          it.vx = Math.max(-16, Math.min(16, pointer.vx * 0.9));
+          it.vy = Math.max(-16, Math.min(16, pointer.vy * 0.9));
+        }
+      }
+    }
+    pointer.active = false; pointer.id = null; pointer.grabbedItem = null;
+  }
+
+  canvas.addEventListener('touchstart', e => { e.preventDefault(); const t = e.changedTouches[0]; if (t) handlePointerDown(t.clientX, t.clientY, t.identifier); }, { passive: false });
+  canvas.addEventListener('touchmove', e => { e.preventDefault(); for (let i = 0; i < e.changedTouches.length; i++) { const t = e.changedTouches[i]; handlePointerMove(t.clientX, t.clientY, t.identifier); } }, { passive: false });
+  canvas.addEventListener('touchend', e => { e.preventDefault(); for (let i = 0; i < e.changedTouches.length; i++) handlePointerUp(e.changedTouches[i].identifier); }, { passive: false });
+  canvas.addEventListener('touchcancel', e => { e.preventDefault(); for (let i = 0; i < e.changedTouches.length; i++) handlePointerUp(e.changedTouches[i].identifier); }, { passive: false });
+  canvas.addEventListener('mousedown', e => handlePointerDown(e.clientX, e.clientY, 'mouse'));
+  window.addEventListener('mousemove', e => handlePointerMove(e.clientX, e.clientY, 'mouse'));
+  window.addEventListener('mouseup', () => handlePointerUp('mouse'));
+
+  function resolveNonOverlapping() {
+    for (let i = 0; i < items.length; i++) {
+      const a = items[i];
+      if (a.grabbed || a.isFossilAscending || a.cloudChainState) continue;
+      if (a.def.cat === 'huge' && !a.thrownByPlayer && a.onTruck < 0) {
+        const safeA = getItemSafeBounds(a.def);
+        if (a.x < safeA.minX) { a.x = safeA.minX; a.vx = Math.abs(a.vx) * 0.5; }
+        if (a.x > safeA.maxX) { a.x = safeA.maxX; a.vx = -Math.abs(a.vx) * 0.5; }
+        if (a.y < safeA.minY) { a.y = safeA.minY; a.vy = Math.abs(a.vy) * 0.5; }
+        if (a.y > safeA.maxY) { a.y = safeA.maxY; a.vy = -Math.abs(a.vy) * 0.5; }
+        a.hoverX = Math.max(safeA.minX, Math.min(safeA.maxX, a.hoverX));
+        a.hoverY = Math.max(safeA.minY, Math.min(safeA.maxY, a.hoverY));
+      }
+      for (let j = i + 1; j < items.length; j++) {
+        const b = items[j];
+        if (b.grabbed || b.isFossilAscending || b.cloudChainState) continue;
+        if (a.def.cat === 'huge' && b.def.cat === 'huge' && a.onTruck < 0 && b.onTruck < 0 && !a.thrownByPlayer && !b.thrownByPlayer) {
+          const minDx = (a.def.w + b.def.w) * 0.52 + 18, minDy = (a.def.h + b.def.h) * 0.46 + 14;
+          const dx = b.x - a.x, dy = b.y - a.y;
+          if (Math.abs(dx) < minDx && Math.abs(dy) < minDy) {
+            const pushX = (dx >= 0 ? 1 : -1) * (minDx - Math.abs(dx)) * 0.018;
+            const pushY = (dy >= 0 ? 1 : -1) * (minDy - Math.abs(dy)) * 0.012;
+            a.vx -= pushX; b.vx += pushX;
+            const safeA = getItemSafeBounds(a.def), safeB = getItemSafeBounds(b.def);
+            a.hoverX = Math.max(safeA.minX, Math.min(safeA.maxX, a.hoverX - pushX * 2));
+            b.hoverX = Math.max(safeB.minX, Math.min(safeB.maxX, b.hoverX + pushX * 2));
+            a.vy -= pushY * 0.5; b.vy += pushY * 0.5;
+          }
+        }
+        if (a.def.cat !== 'huge' && b.def.cat !== 'huge' && a.onTruck === b.onTruck) {
+          const minGap = (a.def.w + b.def.w) * 0.5 + 10, dx = b.x - a.x, dy = b.y - a.y;
+          if (Math.abs(dx) < minGap && Math.abs(dy) < 44) {
+            const push = (dx >= 0 ? 1 : -1) * (minGap - Math.abs(dx)) * 0.22;
+            if (a.onTruck >= 0) {
+              const tr = trucks[a.onTruck];
+              a.bedOffsetX = Math.max(tr.bedLocalX + 14, Math.min(tr.bedLocalX + tr.bedLocalW - 14, a.bedOffsetX - push));
+              b.bedOffsetX = Math.max(tr.bedLocalX + 14, Math.min(tr.bedLocalX + tr.bedLocalW - 14, b.bedOffsetX + push));
+            } else if (a.onGround && b.onGround) {
+              a.x = Math.max(70, Math.min(W - 36, a.x - push));
+              b.x = Math.max(70, Math.min(W - 36, b.x + push));
+            }
+          }
+        }
+      }
+    }
+  }
+
+  function update() {
+    timeTick++;
+    if (collectionGlowTimer > 0) collectionGlowTimer--;
+    for (let i = 0; i <= DENT_COLS; i++) {
+      const diff = targetGroundDents[i] - groundDents[i];
+      groundDents[i] = Math.abs(diff) > 0.05 ? groundDents[i] + diff * 0.22 : targetGroundDents[i];
+    }
+    displayRecordDepth += (maxRecordDepth - displayRecordDepth) * 0.18;
+    if (gaugePopAnim > 1.0) gaugePopAnim = Math.max(1.0, gaugePopAnim - 0.035);
+
+    if (screenShake > 0.1) {
+      shakeX = (Math.random() - 0.5) * screenShake * 1.45;
+      shakeY = (Math.random() - 0.5) * screenShake * 1.45;
+      screenShake *= 0.86;
+    } else { screenShake = shakeX = shakeY = 0; }
+
+    if (--idleSelfSinkTimer <= 0) {
+      idleSelfSinkTimer = 210 + Math.floor(Math.random() * 70);
+      if (!pointer.active) triggerIdleTinySelfSink();
+    }
+
+    if (--breezeGustTimer <= 0) {
+      breezeGustTimer = 250 + Math.floor(Math.random() * 120);
+      const gustDir = Math.random() < 0.5 ? 1 : -1;
+      spawnWindSwirl(gustDir > 0 ? 220 : W - 220, 290 + Math.random() * 140, gustDir * 5, -1.2);
+      items.forEach(it => {
+        if (!it.grabbed && it.def.cat === 'huge' && it.onTruck < 0 && !it.isFossilAscending && !it.cloudChainState) {
+          it.vx += gustDir * (0.6 + Math.random() * 0.7);
+          it.vy -= 0.4 + Math.random() * 0.5;
+        }
+      });
+    }
+
+    trucks.forEach(tr => {
+      const loaded = items.filter(it => !it.grabbed && it.onTruck === tr.id);
+      const tinyCount = loaded.filter(it => it.def.cat === 'tiny').length;
+      const hugeCount = loaded.filter(it => it.def.cat === 'huge').length;
+      tr.hasTinyOnBed = tinyCount > 0;
+      tr.hasHugeOnBed = hugeCount > 0 && tinyCount === 0;
+
+      tr.sinkVel = tr.sinkVel * 0.68 + (tr.targetSink - tr.sink) * 0.2;
+      tr.sink += tr.sinkVel;
+      tr.bedDents.forEach(bd => { bd.depth += (bd.targetDepth - bd.depth) * 0.24; });
+
+      let targetFloat = 0, targetBedLift = 0;
+      if (tr.hasHugeOnBed) {
+        targetFloat = -16 - Math.min(12, hugeCount * 4) + Math.sin(timeTick * 0.065 + tr.id * 1.9) * 6.5;
+        targetBedLift = -10 + Math.cos(timeTick * 0.08 + tr.id) * 3.5;
+      }
+      tr.floatLift += (targetFloat - tr.floatLift) * 0.1;
+      tr.bedFloatLift += (targetBedLift - tr.bedFloatLift) * 0.12;
+
+      const idleSway = tr.hasHugeOnBed ? Math.sin(timeTick * 0.055 + tr.id * 2.2) * 0.048 :
+                       (tr.hasTinyOnBed || tr.sink > 6 ? Math.sin(timeTick * 0.038 + tr.id * 2) * (0.01 + tr.sink * 0.0003) : 0);
+      tr.tilt += ((tr.hasHugeOnBed ? idleSway : tr.targetTilt + idleSway) - tr.tilt) * 0.12;
+      tr.bounceAnim *= 0.82;
+
+      if (tr.hasTinyOnBed && timeTick % 12 === 0) {
+        const exX = tr.kind === 'flatbed' ? 92 : -92, exY = -124;
+        const cosT = Math.cos(tr.tilt), sinT = Math.sin(tr.tilt), baseY = GROUND_Y + tr.sink + tr.floatLift + tr.bounceAnim;
+        spawnTruckSmoke(tr.x + exX * cosT - exY * sinT, baseY + exX * sinT + exY * cosT, 1, tr.kind === 'flatbed' ? 0.6 : -0.6);
+      }
+      if (tr.sink > 16 && Math.random() < 0.01) spawnDust(tr.x + (Math.random() - 0.5) * 150, getGroundYAt(tr.x), 2, 0.5);
+    });
+
+    for (let i = items.length - 1; i >= 0; i--) {
+      const it = items[i], cat = it.def.cat;
+      it.floatPhase += 0.038;
+      if (it.shudderTick > 0) it.shudderTick--;
+      if (it.bounceSquash > 1.0) it.bounceSquash = Math.max(1.0, it.bounceSquash - 0.04);
+
+      if (it.isFossilAscending) {
+        it.vy = Math.max(-7.8, it.vy - 0.065);
+        it.vx += Math.sin(it.floatPhase * 1.4) * 0.08;
+        it.x += it.vx; it.y += it.vy;
+        it.angle += Math.sin(it.floatPhase) * 0.006;
+        if (timeTick % 5 === 0) spawnSparkles(it.x + (Math.random() - 0.5) * 140, it.y + 40, '#fff59d');
+        if (timeTick % 8 === 0) spawnWindSwirl(it.x, it.y + 60, 0, -4);
+        if (it.y < -220) { registerSkyCollection(it, 18); items.splice(i, 1); }
+        continue;
+      }
+
+      if (it.cloudChainState === 'waiting') {
+        it.x += Math.cos(it.floatPhase * 1.2 + it.uid) * 0.5;
+        it.y += Math.sin(it.floatPhase * 1.4 + it.uid) * 0.7;
+        it.angle += Math.sin(it.floatPhase) * 0.008;
+        continue;
+      }
+
+      if (it.cloudChainState === 'homing') {
+        const tgt = it.cloudTarget;
+        if (!tgt || !items.includes(tgt)) {
+          launchItemOutwardFromChain(it, W * 0.5, 360);
+        } else {
+          const dx = tgt.x - it.x, dy = tgt.y - it.y, dist = Math.max(1, Math.hypot(dx, dy));
+          const spd = 16.0;
+          it.vx = (dx / dist) * spd;
+          it.vy = (dy / dist) * spd;
+          it.x += it.vx; it.y += it.vy;
+          it.angle += (dx >= 0 ? 1 : -1) * 0.11;
+          if (timeTick % 3 === 0) spawnFluffBurst(it.x, it.y, 2);
+
+          const hitRad = (Math.min(it.def.w, it.def.h) + Math.min(tgt.def.w, tgt.def.h)) * 0.36 + 22;
+          if (dist <= hitRad) {
+            const pitch = 1.05 + Math.min(0.65, (it.cloudStep + 1) * 0.11);
+            Sound.playBoing(pitch);
+            Sound.playFeather(pitch * 0.95);
+            const midX = (it.x + tgt.x) * 0.5, midY = (it.y + tgt.y) * 0.5;
+            spawnFluffBurst(midX, midY, 16);
+            spawnSparkles(midX, midY, '#fff9c4');
+
+            const prevX = it.x, prevY = it.y;
+            launchItemOutwardFromChain(it, tgt.x, tgt.y);
+            tgt.bounceSquash = 1.35;
+            if (tgt.cloudTarget && items.includes(tgt.cloudTarget)) {
+              tgt.cloudChainState = 'homing';
+            } else {
+              launchItemOutwardFromChain(tgt, prevX, prevY);
+            }
+          }
+        }
+        continue;
+      }
+
+      if (it.cloudChainState === 'flying') {
+        it.vy -= 0.14;
+        it.x += it.vx; it.y += it.vy;
+        it.angle += it.va;
+        if (timeTick % 4 === 0) spawnFluffBurst(it.x, it.y, 2);
+        if (it.x < -200 || it.x > W + 200 || it.y < -310 || it.y > H + 220) {
+          registerSkyCollection(it, Math.max(12, Math.hypot(it.vx, it.vy)), true);
+          items.splice(i, 1);
+        }
+        continue;
+      }
+
+      if (cat === 'tiny') {
+        it.rippleTick++;
+        if (it.rippleTick >= (it.grabbed ? 15 : 46) && (it.grabbed || it.onGround || it.onTruck >= 0)) {
+          it.rippleTick = 0; spawnAmbientTinyRipple(it.x, it.y + it.def.h * 0.25);
+        }
+      }
+
+      if (it.grabbed) {
+        const safe = getItemSafeBounds(it.def);
+        if (cat === 'huge') {
+          it.x += (Math.max(safe.minX, Math.min(safe.maxX, pointer.x)) - it.x) * 0.38;
+          it.y += (Math.max(safe.minY, Math.min(GROUND_Y - 60, pointer.y - 20)) - it.y) * 0.38;
+          it.angle += ((it.baseTilt * 0.5 + Math.max(-0.25, Math.min(0.25, pointer.vx * 0.012))) - it.angle) * 0.2;
+          if (Math.hypot(pointer.vx, pointer.vy) > 10 && timeTick % 5 === 0) spawnWindSwirl(it.x, it.y, pointer.vx * 0.4, pointer.vy * 0.4);
+        } else if (cat === 'tiny') {
+          const heavyFactor = 1 + Math.min(1.2, totalSinkAccum / 150);
+          const targetX = Math.max(68, Math.min(W - 36, pointer.x));
+          const targetY = Math.min(getBaseGroundSurfaceAt(targetX) - it.def.h * 0.5 - 4, pointer.y + 22);
+          const prevX = it.x;
+          it.x += (targetX - it.x) * 0.2; it.y += (targetY - it.y) * 0.2; it.angle *= 0.85;
+          if (Math.abs(it.x - prevX) > 1.3) {
+            Sound.playCreak(heavyFactor);
+            screenShake = Math.max(screenShake, 1.8 * heavyFactor);
+            const gy = getBaseGroundSurfaceAt(it.x);
+            if (it.y > gy - 60 && timeTick % 3 === 0) spawnDust(it.x, gy, 2, 0.7 * heavyFactor);
+          }
+        } else {
+          it.x += (Math.max(48, Math.min(W - 48, pointer.x)) - it.x) * 0.32;
+          it.y += (Math.max(48, Math.min(GROUND_Y - 20, pointer.y)) - it.y) * 0.32;
+          it.angle += (pointer.vx * 0.01 - it.angle) * 0.2;
+        }
+        continue;
+      }
+
+      if (it.onTruck >= 0) {
+        const tr = trucks[it.onTruck];
+        it.x = tr.x + it.bedOffsetX;
+        it.y = getTruckBedSurface(tr, it.x) - it.def.h * 0.5 + (cat === 'tiny' ? 4 + it.embedOffset * 0.4 : 0);
+        it.angle = cat === 'huge' ? tr.tilt + Math.sin(it.floatPhase) * 0.045 : tr.tilt;
+        if (cat !== 'tiny' && tr.hasTinyOnBed && Math.abs(tr.tilt) > 0.12) {
+          it.bedOffsetX += Math.sin(tr.tilt) * 2.8;
+          if (it.bedOffsetX < tr.bedLocalX - 16 || it.bedOffsetX > tr.bedLocalX + tr.bedLocalW + 16) {
+            it.onTruck = -1;
+            if (cat === 'huge') {
+              it.floatingInSky = true;
+              const safe = getItemSafeBounds(it.def);
+              it.hoverY = Math.max(safe.minY, Math.min(safe.maxY, it.y - 50));
+            }
+            it.vx = Math.sign(tr.tilt) * 3.4; it.vy = -2.2;
+          }
+        }
+        continue;
+      }
+
+      if (cat === 'huge') {
+        if (it.thrownByPlayer) {
+          it.vx *= 0.99; it.vy = it.vy * 0.99 - 0.02; it.angle += it.va; it.x += it.vx; it.y += it.vy;
+          if (it.x < -210 || it.x > W + 210 || it.y < -340) {
+            registerSkyCollection(it, Math.max(4.5, Math.hypot(it.vx, it.vy)), it.isChainBonus);
+            items.splice(i, 1);
+            continue;
+          }
+          if (Math.hypot(it.vx, it.vy) < 1.5) {
+            const safe = getItemSafeBounds(it.def);
+            it.thrownByPlayer = false;
+            it.hoverX = Math.max(safe.minX, Math.min(safe.maxX, it.x));
+            it.hoverY = Math.max(safe.minY, Math.min(safe.maxY, it.y));
+          }
+        } else {
+          const safe = getItemSafeBounds(it.def);
+          const targetBobY = it.hoverY + Math.sin(it.floatPhase) * 16;
+          if (it.spinBoost > 0.02) {
+            it.vx *= 0.965; it.vy = it.vy * 0.96 + (targetBobY - it.y) * 0.009;
+            it.x += it.vx; it.y += it.vy; it.angle += it.va; it.va *= 0.962; it.spinBoost *= 0.965;
+            if (Math.abs(it.va) < 0.008) { it.spinBoost = 0; it.angle = ((it.angle + Math.PI) % (Math.PI * 2)) - Math.PI; }
+          } else {
+            it.vx = it.vx * 0.94 + Math.cos(it.floatPhase * 0.7 + it.uid) * 0.035 + (it.hoverX - it.x) * 0.003;
+            it.vy = it.vy * 0.92 + (targetBobY - it.y) * 0.018;
+            it.x += it.vx; it.y += it.vy;
+            let angleDiff = (it.baseTilt + Math.sin(it.floatPhase * 0.85) * 0.075) - it.angle;
+            while (angleDiff > Math.PI) angleDiff -= Math.PI * 2;
+            while (angleDiff < -Math.PI) angleDiff += Math.PI * 2;
+            it.angle += angleDiff * 0.08;
+          }
+          if (it.x < safe.minX) { it.x = safe.minX; it.vx = Math.abs(it.vx) * 0.65; it.hoverX = Math.max(safe.minX + 12, it.hoverX); }
+          if (it.x > safe.maxX) { it.x = safe.maxX; it.vx = -Math.abs(it.vx) * 0.65; it.hoverX = Math.min(safe.maxX - 12, it.hoverX); }
+          if (it.y < safe.minY) { it.y = safe.minY; it.vy = Math.abs(it.vy) * 0.65; it.hoverY = Math.max(safe.minY + 10, it.hoverY); }
+          if (it.y > safe.maxY) { it.y = safe.maxY; it.vy = -Math.abs(it.vy) * 0.65; it.hoverY = Math.min(safe.maxY - 10, it.hoverY); }
+        }
+        continue;
+      }
+
+      if (it.onGround) {
+        it.vx *= 0.5;
+        it.x = Math.max(68, Math.min(W - 36, it.x + it.vx));
+        it.y = cat === 'tiny' ? getBaseGroundSurfaceAt(it.x) - it.def.h * (0.5 - 1 / 3) : getGroundYAt(it.x) - it.def.h * 0.5;
+        it.angle *= 0.85;
+        continue;
+      }
+
+      if (cat === 'medium') { it.vx *= 0.985; it.vy += 0.3; it.va *= 0.96; it.angle += it.va; }
+      else { it.vx *= 0.95; it.vy += 1.5; it.angle = it.va ? it.angle + it.va : it.angle * 0.9; if (it.va) it.va *= 0.92; }
+
+      const prevBottom = it.y + it.def.h * 0.5;
+      it.x += it.vx; it.y += it.vy;
+      const currBottom = it.y + it.def.h * 0.5;
+      if (it.x < 68) { it.x = 68; it.vx = Math.abs(it.vx) * 0.45; }
+      if (it.x > W - 36) { it.x = W - 36; it.vx = -Math.abs(it.vx) * 0.45; }
+
+      let landedTruck = false;
+      if (it.vy >= 0) {
+        for (const tr of trucks) {
+          if (isWithinTruckBedX(tr, it.x, cat === 'tiny' ? 24 : 12)) {
+            const bedY = getTruckBedSurface(tr, it.x);
+            if (prevBottom <= bedY + (cat === 'tiny' ? 56 : 26) && currBottom >= bedY - 6) {
+              it.onTruck = tr.id;
+              it.bedOffsetX = Math.max(tr.bedLocalX + 14, Math.min(tr.bedLocalX + tr.bedLocalW - 14, it.x - tr.x));
+              it.x = tr.x + it.bedOffsetX; it.y = bedY - it.def.h * 0.5;
+              it.vx = it.vy = it.va = 0; landedTruck = true;
+              if (cat === 'tiny') { it.hasPendingSink = false; triggerHeavyTruckSink(tr, it); }
+              else { tr.bounceAnim = 3; Sound.playBoing(1.0); }
+              break;
+            }
+          }
+        }
+      }
+      if (landedTruck) continue;
+
+      const baseSurf = getBaseGroundSurfaceAt(it.x);
+      if (currBottom >= baseSurf) {
+        if (cat === 'tiny') {
+          if (it.hasPendingSink) { it.hasPendingSink = false; triggerHeavyGroundSink(it); }
+          else if (it.vy > 4.0) { Sound.playHeavyImpact(0.75); spawnDust(it.x, baseSurf, 8, 0.7); }
+          it.vx = it.vy = it.va = 0; it.angle = 0; it.onGround = true;
+          it.y = getBaseGroundSurfaceAt(it.x) - it.def.h * (0.5 - 1 / 3);
+        } else {
+          it.y = getGroundYAt(it.x) - it.def.h * 0.5;
+          if (Math.abs(it.vy) > 2.6) { it.vy = -it.vy * 0.46; Sound.playBoing(1.15); }
+          else { it.vy = 0; it.onGround = true; }
+          it.vx *= 0.82; it.angle *= 0.85;
+        }
+      }
+    }
+
+    resolveNonOverlapping();
+    if (timeTick % 36 === 0) maintainItemPopulation();
+
+    cracks.forEach(cr => { if (cr.growAnim < 1) cr.growAnim = Math.min(1, cr.growAnim + 0.085); });
+    crackNodes.forEach(nd => { if (nd.pulse > 1) nd.pulse = Math.max(1, nd.pulse - 0.04); });
+
+    for (let i = leapingMoles.length - 1; i >= 0; i--) {
+      const lm = leapingMoles[i];
+      lm.x += lm.vx; lm.y += lm.vy; lm.vy += 0.56; lm.phase += 0.25;
+      if (lm.vy > 0 && lm.y > lm.startY + 28) { spawnDust(lm.x, getGroundYAt(lm.x), 8, 0.6); leapingMoles.splice(i, 1); }
+    }
+
+    for (let i = groundChasms.length - 1; i >= 0; i--) {
+      const ch = groundChasms[i];
+      if (ch.openAnim < 1) ch.openAnim = Math.min(1, ch.openAnim + 0.08);
+      ch.life -= 0.0045;
+      if (ch.life <= 0) groundChasms.splice(i, 1);
+    }
+
+    for (let i = strainRipples.length - 1; i >= 0; i--) {
+      const rp = strainRipples[i];
+      if (rp.delay > 0) { rp.delay--; continue; }
+      rp.rx += (rp.maxRx - rp.rx) * 0.13 + 1.2; rp.ry += (rp.maxRy - rp.ry) * 0.13 + 0.55; rp.alpha -= 0.022;
+      if (rp.alpha <= 0) strainRipples.splice(i, 1);
+    }
+
+    updateLivingWorld();
+
+    for (let i = particles.length - 1; i >= 0; i--) {
+      const p = particles[i];
+      p.x += p.vx; p.y += p.vy;
+      if (p.kind === 'dust') { p.vx *= 0.94; p.vy += 0.07; p.r += 0.28; }
+      else if (p.kind === 'smoke') { p.vx *= 0.97; p.vy *= 0.985; p.r += 0.35; }
+      else if (p.kind === 'spark') p.vy += 0.08;
+      else if (p.kind === 'fluff') { p.vx = p.vx * 0.96 + Math.sin(timeTick * 0.08 + i) * 0.04; p.vy = p.vy * 0.96 - 0.015; }
+      p.life -= p.decay;
+      if (p.life <= 0) particles.splice(i, 1);
+    }
+    skyCollection.forEach(c => {
+      if (c.popAnim > 1) c.popAnim = Math.max(1, c.popAnim - 0.04);
+      if (c.shineTimer > 0) c.shineTimer--;
+    });
+  }
+
+  function updateLivingWorld() {
+    clouds.forEach(c => { c.x += c.spd; if (c.x > W + 150) c.x = -150; });
+    harborShip.x += 0.48 * harborShip.dir;
+    if (harborShip.x > 840) harborShip.dir = -1;
+    if (harborShip.x < 160) harborShip.dir = 1;
+    crane.angle = Math.sin(timeTick * 0.012) * 0.35;
+    crane.hookLen = 84 + Math.sin(timeTick * 0.02) * 26;
+    cityTrain.x += cityTrain.speed;
+    if (cityTrain.x > W + 380) cityTrain.x = -420;
+
+    if (stage === 3 && Math.random() < 0.014) spawnShootingStar();
+    for (let i = shootingStars.length - 1; i >= 0; i--) {
+      const s = shootingStars[i];
+      s.x += s.vx; s.y += s.vy; s.life -= 0.022;
+      if (s.life <= 0) shootingStars.splice(i, 1);
+    }
+
+    updateAnimal(dog, 82, 580);
+    updateAnimal(cat, 700, 1205);
+
+    birds.forEach(b => {
+      b.timer--;
+      if (b.perchedOn) {
+        const host = b.perchedOn;
+        if (!items.includes(host) || host.grabbed || host.cloudChainState || Math.hypot(host.vx, host.vy) > 2.2 || host.spinBoost > 0.05 || b.timer <= 0) {
+          b.perchedOn = null; b.timer = 130 + Math.random() * 120;
+          b.tx = 120 + Math.random() * (W - 240); b.ty = 120 + Math.random() * 180;
+        } else {
+          b.x = host.x + Math.sin(host.angle) * (host.def.h * 0.5 + 8);
+          b.y = host.y - Math.cos(host.angle) * (host.def.h * 0.5 + 8);
+        }
+      } else {
+        b.x += (b.tx - b.x) * 0.025;
+        b.y += (b.ty - b.y) * 0.025 + Math.sin(timeTick * 0.12 + b.tx) * 0.6;
+        if (b.timer <= 0) {
+          const hugeCalm = items.filter(it => it.def.cat === 'huge' && !it.grabbed && !it.thrownByPlayer && !it.isFossilAscending && !it.cloudChainState && it.spinBoost <= 0.05 && it.y > 120);
+          if (hugeCalm.length > 0 && Math.random() < 0.65) {
+            b.perchedOn = hugeCalm[Math.floor(Math.random() * hugeCalm.length)];
+            b.timer = 170 + Math.random() * 150;
+          } else {
+            b.tx = 100 + Math.random() * (W - 200); b.ty = 115 + Math.random() * 200; b.timer = 120 + Math.random() * 120;
+          }
+        }
+      }
+    });
+
+    if (--mole.timer <= 0) {
+      if (mole.peek > 0.1) { mole.peek = 0; mole.timer = 150 + Math.random() * 130; }
+      else { mole.x = 180 + Math.random() * 920; mole.peek = 1.0; mole.timer = 110 + Math.random() * 80; }
+    }
+  }
+
+  function updateAnimal(an, minX, maxX) {
+    an.tailPhase += 0.2; an.timer--;
+    if (an.state === 'walk') {
+      an.x += an.vx; an.dir = an.vx >= 0 ? 1 : -1; an.curiousTilt *= 0.85;
+      if (an.x < minX) { an.x = minX; an.vx = Math.abs(an.vx); }
+      if (an.x > maxX) { an.x = maxX; an.vx = -Math.abs(an.vx); }
+      if (an.timer <= 0) {
+        const nearItem = items.find(it => it.onGround && Math.abs(it.x - an.x) < 95);
+        if (nearItem) { an.state = 'curious'; an.dir = nearItem.x >= an.x ? 1 : -1; an.timer = 110 + Math.floor(Math.random() * 80); }
+        else { an.vx = (Math.random() < 0.5 ? 1 : -1) * (0.45 + Math.random() * 0.35); an.timer = 120 + Math.floor(Math.random() * 120); }
+      }
+    } else {
+      an.curiousTilt = Math.sin(timeTick * 0.08) * 0.32;
+      if (an.timer <= 0) { an.state = 'walk'; an.vx = (Math.random() < 0.5 ? 1 : -1) * 0.55; an.timer = 130; }
+    }
+  }
+
+  function drawSkyGyuGyuClouds() {
+    const skyHuges = items.filter(it => it.def.cat === 'huge' && !it.grabbed && it.onTruck < 0 && !it.isFossilAscending && (!it.thrownByPlayer || it.cloudChainState));
+    const chainActive = skyHuges.some(it => it.cloudChainState);
+    if (skyHuges.length < 5 && !chainActive) return;
+
+    ctx.save();
+    const sorted = skyHuges.slice().sort((a, b) => a.x - b.x);
+    const pulse = 0.78 + 0.22 * Math.sin(timeTick * 0.09);
+
+    for (let i = 0; i < sorted.length - 1; i++) {
+      const a = sorted[i], b = sorted[i + 1];
+      if (Math.hypot(b.x - a.x, b.y - a.y) < 480) {
+        for (let k = 1; k <= 3; k++) {
+          const t = k / 4;
+          const px = a.x + (b.x - a.x) * t, py = a.y + (b.y - a.y) * t + Math.sin(timeTick * 0.07 + i + k) * 9;
+          fillCircle(px, py, (18 + (k === 2 ? 7 : 0)) * pulse, stage === 3 ? 'rgba(220, 238, 255, 0.34)' : 'rgba(255, 255, 255, 0.52)');
+        }
+      }
+    }
+
+    skyHuges.forEach((it, idx) => {
+      const rBase = Math.max(it.def.w, it.def.h) * 0.36 + 22;
+      ctx.save();
+      ctx.translate(it.x, it.y + 8);
+      ctx.fillStyle = stage === 3 ? 'rgba(230, 244, 255, 0.38)' : 'rgba(255, 255, 255, 0.62)';
+      ctx.beginPath();
+      for (let p = 0; p < 7; p++) {
+        const ang = (Math.PI * 2 * p) / 7 + Math.sin(timeTick * 0.03 + idx) * 0.15;
+        const wob = Math.sin(timeTick * 0.09 + p * 1.4 + it.uid) * 5;
+        ctx.arc(Math.cos(ang) * rBase * 0.62, Math.sin(ang) * rBase * 0.45, rBase * 0.44 + wob, 0, Math.PI * 2);
+      }
+      ctx.fill();
+      if (chainActive || skyHuges.length >= 5) {
+        strokeCircle(0, 0, rBase * 0.86, `rgba(255, 248, 175, ${0.42 * pulse})`, 3);
+      }
+      ctx.restore();
+    });
+    ctx.restore();
+  }
+
+  function draw() {
+    const cw = window.innerWidth, ch = window.innerHeight;
+    const pal = [['#7fd3ff', '#d2f1ff'], ['#3fa9f5', '#a6e3ff'], ['#ff7e5f', '#feb47b'], ['#101935', '#273866']][stage];
+    const bgGrad = ctx.createLinearGradient(0, 0, 0, ch);
+    bgGrad.addColorStop(0, pal[0]); bgGrad.addColorStop(0.83, pal[1]); bgGrad.addColorStop(0.84, '#b07e4e'); bgGrad.addColorStop(1, '#6b4526');
+    ctx.fillStyle = bgGrad; ctx.fillRect(0, 0, cw, ch);
+
+    ctx.save();
+    ctx.translate(viewOffsetX + shakeX * viewScale, viewOffsetY + shakeY * viewScale);
+    ctx.scale(viewScale, viewScale);
+
+    drawSkyAndStageScenery();
+    drawPlazaDecorations();
+    drawDog(dog);
+    drawCat(cat);
+    trucks.forEach(tr => drawTruck(tr));
+
+    items.forEach(it => { if (!it.grabbed && it.onGround && it.def.cat === 'tiny') drawItem(it); });
+    drawGroundAndStrata();
+    drawCrackNetworkOverlay();
+    drawTinyPocketSoilRim();
+    drawLeapingMoles();
+
+    drawSkyGyuGyuClouds();
+    items.forEach(it => { if (!it.grabbed && !(it.onGround && it.def.cat === 'tiny')) drawItem(it); });
+    items.forEach(it => { if (it.grabbed) drawItem(it); });
+
+    drawStrainRipples();
+    birds.forEach(b => drawBird(b));
+    drawParticles();
+    drawTopBarUI();
+
+    ctx.restore();
+  }
+
+  function drawSkyAndStageScenery() {
+    if (stage === 0) {
+      fillCircle(1090, 135, 72 + Math.sin(timeTick * 0.04) * 5, 'rgba(255, 240, 140, 0.35)');
+      fillCircle(1090, 135, 48, '#ffe055');
+    } else if (stage === 1) {
+      fillCircle(980, 120, 74, 'rgba(255, 250, 180, 0.35)');
+      fillCircle(980, 120, 50, '#fff176');
+    } else if (stage === 2) {
+      fillCircle(640, 460, 130, 'rgba(255, 110, 64, 0.35)');
+      fillCircle(640, 460, 88, '#ff5722');
+    } else {
+      stars.forEach(s => fillCircle(s.x, s.y, s.r, `rgba(255, 252, 210, ${0.45 + 0.55 * Math.sin(timeTick * 0.06 + s.phase)})`));
+      shootingStars.forEach(ss => {
+        ctx.strokeStyle = `rgba(255, 255, 200, ${ss.life})`; ctx.lineWidth = 3;
+        ctx.beginPath(); ctx.moveTo(ss.x, ss.y); ctx.lineTo(ss.x - ss.vx * 7, ss.y - ss.vy * 7); ctx.stroke();
+      });
+      fillCircle(1080, 135, 46, '#fff59d');
+      fillCircle(1062, 125, 40, '#162246');
+    }
+
+    clouds.forEach(c => {
+      ctx.fillStyle = stage === 3 ? 'rgba(140, 165, 215, 0.22)' : stage === 2 ? 'rgba(255, 218, 185, 0.72)' : 'rgba(255, 255, 255, 0.85)';
+      ctx.save(); ctx.translate(c.x, c.y); ctx.scale(c.s, c.s);
+      ctx.beginPath(); ctx.arc(0, 0, 28, 0, Math.PI * 2); ctx.arc(26, -8, 34, 0, Math.PI * 2); ctx.arc(56, 0, 26, 0, Math.PI * 2); ctx.fill();
+      ctx.restore();
+    });
+
+    if (stage === 1) {
+      ctx.fillStyle = '#1e88e5'; ctx.fillRect(0, 560, W, 150);
+      ctx.strokeStyle = 'rgba(255,255,255,0.45)'; ctx.lineWidth = 2;
+      for (let wx = 40; wx < W; wx += 110) {
+        const wy = 592 + (wx % 3) * 20, off = Math.sin(timeTick * 0.04 + wx) * 10;
+        ctx.beginPath(); ctx.moveTo(wx + off, wy); ctx.lineTo(wx + 40 + off, wy); ctx.stroke();
+      }
+      fillPoly([[1065, 564], [1098, 564], [1090, 450], [1073, 450]], '#ffffff');
+      ctx.fillStyle = '#e53935'; ctx.fillRect(1071, 477, 21, 20); ctx.fillRect(1068, 518, 27, 20);
+      fillCircle(1081, 442, 11, '#ffd54f');
+
+      ctx.save(); ctx.translate(harborShip.x, 557); ctx.scale(harborShip.dir, 1);
+      fillPoly([[-70, 0], [75, 0], [58, 24], [-58, 24]], '#37474f');
+      ctx.fillStyle = '#ef5350'; ctx.fillRect(-40, -20, 26, 20);
+      ctx.fillStyle = '#42a5f5'; ctx.fillRect(-10, -20, 26, 20);
+      ctx.fillStyle = '#ffee58'; ctx.fillRect(20, -28, 24, 28);
+      ctx.restore();
+
+      ctx.save(); ctx.translate(150, 662);
+      ctx.strokeStyle = '#fb8c00'; ctx.lineWidth = 8;
+      ctx.beginPath(); ctx.moveTo(-24, 0); ctx.lineTo(0, -195); ctx.lineTo(24, 0); ctx.stroke();
+      ctx.save(); ctx.translate(0, -195); ctx.rotate(-0.45 + crane.angle * 0.3);
+      ctx.beginPath(); ctx.moveTo(-20, 10); ctx.lineTo(155, -80); ctx.stroke(); ctx.restore();
+      const tipX = Math.cos(-0.45 + crane.angle * 0.3) * 155, tipY = -195 + Math.sin(-0.45 + crane.angle * 0.3) * 155 - 36;
+      ctx.strokeStyle = '#455a64'; ctx.lineWidth = 2.5;
+      ctx.beginPath(); ctx.moveTo(tipX, tipY); ctx.lineTo(tipX, tipY + crane.hookLen); ctx.stroke();
+      ctx.beginPath(); ctx.arc(tipX, tipY + crane.hookLen + 7, 7, 0, Math.PI * 1.4); ctx.stroke();
+      ctx.restore();
+    } else if (stage === 2) {
+      [[30, 120, 230], [160, 95, 180], [270, 130, 260], [430, 110, 195], [720, 135, 245], [870, 100, 175], [990, 140, 275], [1150, 110, 205]].forEach(([bx, bw, bh], idx) => {
+        ctx.fillStyle = idx % 2 === 0 ? '#5d4157' : '#4a3248';
+        ctx.fillRect(bx, BACK_RIDGE_Y - bh - 10, bw, bh + 45);
+        ctx.fillStyle = '#ffe082';
+        for (let wy = BACK_RIDGE_Y - bh + 8; wy < BACK_RIDGE_Y - 35; wy += 30) {
+          for (let wx = bx + 14; wx < bx + bw - 16; wx += 24) if ((wx + wy + idx) % 3 !== 0) ctx.fillRect(wx, wy, 10, 15);
+        }
+      });
+      ctx.fillStyle = '#3e273b'; ctx.fillRect(0, 610, W, 12);
+      for (let px = 60; px < W; px += 140) ctx.fillRect(px, 622, 14, 96);
+      ctx.save(); ctx.translate(cityTrain.x, 582);
+      for (let car = 0; car < 3; car++) {
+        const cx = car * 96;
+        fillRRect(cx, 0, 88, 28, 6, '#ffd54f');
+        ctx.fillStyle = '#fff9c4';
+        for (let w = 10; w < 76; w += 19) ctx.fillRect(cx + w, 6, 12, 11);
+      }
+      ctx.restore();
+    } else {
+      ctx.fillStyle = stage === 3 ? '#1e3354' : '#8fd19e';
+      ctx.beginPath(); ctx.moveTo(0, BACK_RIDGE_Y + 10); ctx.quadraticCurveTo(280, 490, 620, 620); ctx.quadraticCurveTo(960, 470, W, 605); ctx.lineTo(W, BACK_RIDGE_Y + 10); ctx.closePath(); ctx.fill();
+      ctx.fillStyle = stage === 3 ? '#264466' : '#72c278';
+      ctx.beginPath(); ctx.moveTo(0, BACK_RIDGE_Y + 10); ctx.quadraticCurveTo(420, 555, 820, 650); ctx.quadraticCurveTo(1080, 575, W, 655); ctx.lineTo(W, BACK_RIDGE_Y + 10); ctx.closePath(); ctx.fill();
+    }
+
+    if (stage === 3) {
+      for (let f = 0; f < 10; f++) {
+        fillCircle((f * 137 + Math.sin(timeTick * 0.02 + f) * 55 + W) % W, 500 + Math.cos(timeTick * 0.03 + f * 2) * 85, 4.8, `rgba(190, 255, 120, ${0.4 + 0.5 * Math.sin(timeTick * 0.09 + f)})`);
+      }
+    }
+  }
+
+  function drawPlazaDecorations() {
+    ctx.fillStyle = stage === 3 ? '#2b5943' : (stage === 2 ? '#7da453' : '#7ec968');
+    ctx.beginPath(); ctx.moveTo(0, GROUND_Y + 28);
+    for (let x = 0; x <= W; x += 32) ctx.lineTo(x, getBackSceneryYAt(x));
+    ctx.lineTo(W, GROUND_Y + 28); ctx.closePath(); ctx.fill();
+
+    ctx.strokeStyle = stage === 3 ? '#1f4432' : '#58a346'; ctx.lineWidth = 3;
+    ctx.beginPath();
+    for (let x = 0; x <= W; x += 32) { const by = getBackSceneryYAt(x); x === 0 ? ctx.moveTo(x, by) : ctx.lineTo(x, by); }
+    ctx.stroke();
+
+    ctx.strokeStyle = 'rgba(90,70,50,0.45)'; ctx.lineWidth = 2;
+    const sag = Math.sin(timeTick * 0.04) * 7;
+    ctx.beginPath(); ctx.moveTo(76, 532); ctx.quadraticCurveTo(355, 584 + sag, 640, 540); ctx.stroke();
+    const flagColors = ['#ff6b6b', '#ffd93d', '#6bcb77', '#4d96ff', '#ff922b'];
+    for (let i = 1; i < 11; i++) {
+      const t = i / 11, fx = 76 * (1 - t) + 640 * t, fy = (1 - t) * (1 - t) * 532 + 2 * (1 - t) * t * (584 + sag) + t * t * 540;
+      fillPoly([[fx - 9, fy], [fx + 9, fy], [fx + Math.sin(timeTick * 0.08 + i) * 4, fy + 18]], flagColors[i % flagColors.length]);
+    }
+
+    ctx.fillStyle = stage === 3 ? 'rgba(109, 92, 77, 0.85)' : 'rgba(201, 158, 103, 0.9)';
+    for (let x = 24; x < W; x += 68) {
+      if ((x > 188 && x < 528) || (x > 756 && x < 1094)) continue;
+      const gy = getBackSceneryYAt(x);
+      ctx.fillRect(x, gy - 34, 8, 35); ctx.fillRect(x - 10, gy - 26, 68, 5); ctx.fillRect(x - 10, gy - 13, 68, 5);
+    }
+
+    const wvY = getBackSceneryYAt(565);
+    ctx.strokeStyle = '#6d4c41'; ctx.lineWidth = 5;
+    ctx.beginPath(); ctx.moveTo(565, wvY); ctx.lineTo(565, wvY - 128); ctx.stroke();
+    ctx.save(); ctx.translate(565, wvY - 132); ctx.scale(Math.cos(timeTick * 0.03) >= 0 ? 1 : -1, 1);
+    fillCircle(0, 0, 11, '#e53935');
+    fillPoly([[10, -2], [19, 2], [10, 6]], '#ffb300');
+    ctx.restore();
+
+    [182, 1098].forEach(lx => {
+      const ly = getBackSceneryYAt(lx);
+      ctx.strokeStyle = '#37474f'; ctx.lineWidth = 6;
+      ctx.beginPath(); ctx.moveTo(lx, ly); ctx.lineTo(lx, ly - 142); ctx.arc(lx + 15, ly - 142, 15, Math.PI, 0, false); ctx.stroke();
+      if (stage >= 2) {
+        const glow = ctx.createRadialGradient(lx + 30, ly - 136, 4, lx + 30, ly - 112, 82);
+        glow.addColorStop(0, 'rgba(255, 240, 150, 0.75)'); glow.addColorStop(1, 'rgba(255, 240, 150, 0)');
+        fillCircle(lx + 30, ly - 112, 82, glow);
+      }
+      fillCircle(lx + 30, ly - 138, 8, stage >= 2 ? '#fff59d' : '#cfd8dc');
+    });
+
+    trees.forEach((tr, idx) => {
+      const ty = getBackSceneryYAt(tr.x), sway = Math.sin(timeTick * 0.03 + idx) * 6;
+      ctx.save(); ctx.translate(tr.x, ty); ctx.scale(tr.scale * 0.94, tr.scale * 0.94);
+      fillPoly([[-14, 0], [-9 + sway * 0.3, -100], [9 + sway * 0.3, -100], [14, 0]], '#795548');
+      ctx.fillStyle = stage === 3 ? '#2e6b4e' : tr.hue;
+      ctx.beginPath(); ctx.arc(sway, -126, 48, 0, Math.PI * 2); ctx.arc(-29 + sway, -102, 36, 0, Math.PI * 2); ctx.arc(29 + sway, -102, 36, 0, Math.PI * 2); ctx.fill();
+      ctx.restore();
+    });
+
+    flowers.forEach(fl => {
+      const fy = getBackSceneryYAt(fl.x), sway = Math.sin(timeTick * 0.05 + fl.phase) * 3.5;
+      ctx.strokeStyle = '#43a047'; ctx.lineWidth = 2.6;
+      ctx.beginPath(); ctx.moveTo(fl.x, fy); ctx.quadraticCurveTo(fl.x + sway, fy - 11, fl.x + sway * 1.3, fy - 20); ctx.stroke();
+      fillCircle(fl.x + sway * 1.3, fy - 22, 6, fl.color);
+      fillCircle(fl.x + sway * 1.3, fy - 22, 2.5, '#fff59d');
+    });
+  }
+
+  function drawGroundAndStrata() {
+    ctx.save();
+    if (maxRecordDepth > 3) {
+      ctx.strokeStyle = stage === 3 ? 'rgba(180, 235, 190, 0.28)' : 'rgba(70, 140, 65, 0.35)';
+      ctx.lineWidth = 2; ctx.setLineDash([6, 6]);
+      ctx.beginPath(); ctx.moveTo(58, GROUND_Y); ctx.lineTo(W, GROUND_Y); ctx.stroke();
+      ctx.setLineDash([]);
+    }
+
+    const DRAW_STEPS = 512;
+    ctx.beginPath(); ctx.moveTo(0, H + 30);
+    for (let i = 0; i <= DRAW_STEPS; i++) { const gx = (i / DRAW_STEPS) * W; ctx.lineTo(gx, getGroundYAt(gx)); }
+    ctx.lineTo(W, H + 30); ctx.closePath(); ctx.clip();
+
+    ctx.fillStyle = '#c99762'; ctx.fillRect(0, GROUND_Y - 30, W, H - GROUND_Y + 55);
+
+    EMBANKMENT_ZONES.forEach(z => {
+      const grad = ctx.createLinearGradient(0, GROUND_Y - z.peak, 0, GROUND_Y + 34);
+      grad.addColorStop(0, 'rgba(245, 208, 158, 0.55)'); grad.addColorStop(1, 'rgba(196, 147, 96, 0)');
+      ctx.fillStyle = grad; ctx.fillRect(z.x0 - 8, GROUND_Y - z.peak - 6, (z.x1 - z.x0) + 16, 48);
+    });
+
+    [{ offset: 28, amp: 3.5, color: '#b07c49' }, { offset: 58, amp: 4.0, color: '#966336' }, { offset: 90, amp: 3.5, color: '#784c26' }].forEach((band, bIdx) => {
+      ctx.fillStyle = band.color;
+      ctx.beginPath(); ctx.moveTo(0, H + 30);
+      for (let i = 0; i <= DENT_COLS; i++) {
+        const gx = (i / DENT_COLS) * W;
+        ctx.lineTo(gx, GROUND_Y + band.offset + groundDents[i] * (0.76 - bIdx * 0.16) + getTinyUShapeDentAt(gx) * 0.45 + Math.sin(i * 0.14 + bIdx * 1.7) * band.amp);
+      }
+      ctx.lineTo(W, H + 30); ctx.closePath(); ctx.fill();
+    });
+
+    stepRingMarks.forEach(mk => {
+      ctx.strokeStyle = 'rgba(72, 38, 14, 0.34)'; ctx.lineWidth = 2.2;
+      ctx.beginPath(); ctx.arc(mk.x, getGroundYAt(mk.x) - 6, mk.width * 0.45, 0.18 * Math.PI, 0.82 * Math.PI); ctx.stroke();
+    });
+
+    [[140, 792, 16, 9], [520, 822, 22, 11], [685, 785, 14, 8], [1145, 815, 20, 10]].forEach(([rx, ry, rw, rh]) => fillEllipse(rx, ry, rw, rh, 0.15, 'rgba(55, 30, 12, 0.22)'));
+    ctx.strokeStyle = 'rgba(255, 238, 210, 0.32)'; ctx.lineWidth = 2.2;
+    [235, 790, 1055].forEach((fx, idx) => {
+      const fy = GROUND_Y + 74 + (idx % 2) * 18;
+      ctx.beginPath();
+      for (let a = 0; a < Math.PI * 3.3; a += 0.3) {
+        const px = fx + Math.cos(a) * a * 1.9, py = fy + Math.sin(a) * a * 1.9;
+        a === 0 ? ctx.moveTo(px, py) : ctx.lineTo(px, py);
+      }
+      ctx.stroke();
+    });
+
+    groundChasms.forEach(ch => {
+      const gy = getGroundYAt(ch.x), hw = (ch.width * 0.5) * ch.openAnim * Math.min(1, ch.life * 2.2);
+      ctx.save(); ctx.globalAlpha = Math.min(1, ch.life * 1.8);
+      fillPoly([[ch.x - hw, gy - 4], [ch.x - hw * 0.65, gy + 58], [ch.x - hw * 0.2, H + 10], [ch.x + hw * 0.2, H + 10], [ch.x + hw * 0.65, gy + 58], [ch.x + hw, gy - 4]], '#241206', '#ffecb3', 3);
+      ctx.restore();
+    });
+
+    trucks.forEach(tr => {
+      if (tr.sink > 4 && tr.floatLift >= -2) {
+        ctx.save(); ctx.translate(tr.x, GROUND_Y + tr.sink + tr.bounceAnim); ctx.rotate(tr.tilt);
+        ctx.fillStyle = 'rgba(32, 16, 6, 0.42)'; ctx.fillRect(-155, -42, 310, 20);
+        [-118, -22, 110].forEach(wx => fillCircle(wx, -23, 27));
+        ctx.restore();
+      }
+    });
+
+    sunkenShadows.forEach(sh => fillEllipse(sh.x, Math.min(H - 14, GROUND_Y + sh.depth + 16), 17, 10, 0, 'rgba(28, 14, 5, 0.36)'));
+
+    if (mole.peek > 0.05) {
+      const my = Math.min(H - 18, Math.max(getGroundYAt(mole.x) + 34, GROUND_Y + 58));
+      fillEllipse(mole.x, my + 10, 20, 8, 0, '#361e0e');
+      drawMoleBody(mole.x, my + 8 - mole.peek * 12, 1.0);
+    }
+    ctx.restore();
+
+    ctx.beginPath();
+    for (let i = 0; i <= DRAW_STEPS; i++) {
+      const gx = (i / DRAW_STEPS) * W, gy = getGroundYAt(gx);
+      i === 0 ? ctx.moveTo(gx, gy) : ctx.lineTo(gx, gy);
+    }
+    ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+    ctx.strokeStyle = '#3b5e2b'; ctx.lineWidth = 10; ctx.stroke();
+    ctx.strokeStyle = stage === 3 ? '#4da16d' : '#72d664'; ctx.lineWidth = 5.5; ctx.stroke();
+
+    EMBANKMENT_ZONES.forEach(z => {
+      ctx.beginPath();
+      for (let s = 0; s <= 72; s++) {
+        const gx = z.x0 + ((z.x1 - z.x0) * s) / 72, gy = getGroundYAt(gx) + 4;
+        s === 0 ? ctx.moveTo(gx, gy) : ctx.lineTo(gx, gy);
+      }
+      ctx.strokeStyle = 'rgba(138, 88, 44, 0.72)'; ctx.lineWidth = 4.5; ctx.stroke();
+    });
+
+    cracks.forEach(cr => {
+      const totalSegs = cr.nodes.length - 1;
+      if (totalSegs < 1) return;
+      const activeFloat = totalSegs * cr.growAnim, fullCount = Math.floor(activeFloat), partial = activeFloat - fullCount;
+      const pts = [];
+      for (let s = 0; s <= fullCount; s++) {
+        const nd = cr.nodes[s];
+        pts.push({ x: nd.x, y: Math.min(H - 5, getGroundYAt(nd.x) + nd.depthOffset) });
+      }
+      if (fullCount < totalSegs && partial > 0) {
+        const n0 = cr.nodes[fullCount], n1 = cr.nodes[fullCount + 1];
+        const y0 = Math.min(H - 5, getGroundYAt(n0.x) + n0.depthOffset), y1 = Math.min(H - 5, getGroundYAt(n1.x) + n1.depthOffset);
+        pts.push({ x: n0.x + (n1.x - n0.x) * partial, y: y0 + (y1 - y0) * partial });
+      }
+      if (pts.length < 2) return;
+      ctx.beginPath(); ctx.moveTo(pts[0].x, pts[0].y);
+      for (let k = 1; k < pts.length; k++) ctx.lineTo(pts[k].x, pts[k].y);
+      ctx.strokeStyle = 'rgba(255, 244, 214, 0.78)'; ctx.lineWidth = 6.6; ctx.stroke();
+      ctx.strokeStyle = '#070402'; ctx.lineWidth = 4.0; ctx.stroke();
+
+      if (cr.growAnim > 0.7 && cr.twigs.length > 0) {
+        cr.twigs.forEach(tw => {
+          if (tw.nodeIdx < pts.length) {
+            const base = pts[tw.nodeIdx], tx = base.x + tw.dx, ty = Math.min(H - 5, Math.max(getGroundYAt(tx) + 6, base.y + tw.dy));
+            ctx.beginPath(); ctx.moveTo(base.x, base.y); ctx.lineTo(tx, ty);
+            ctx.strokeStyle = 'rgba(255, 244, 214, 0.65)'; ctx.lineWidth = 4.4; ctx.stroke();
+            ctx.strokeStyle = '#070402'; ctx.lineWidth = 2.5; ctx.stroke();
+          }
+        });
+      }
+    });
+
+    drawBottomLeftDepthScale();
+  }
+
+  function drawMoleBody(x, y, scale = 1.0) {
+    ctx.save(); ctx.translate(x, y); ctx.scale(scale, scale);
+    ctx.fillStyle = '#6d4c41';
+    ctx.beginPath(); ctx.arc(0, 0, 15, Math.PI, 0); ctx.lineTo(15, 13); ctx.lineTo(-15, 13); ctx.closePath(); ctx.fill();
+    fillEllipse(-15, 8, 5, 3.2, -0.4, '#ffccbc'); fillEllipse(15, 8, 5, 3.2, 0.4, '#ffccbc');
+    fillEllipse(0, 1, 5, 3.4, 0, '#f48fb1');
+    fillCircle(-5.5, -4, 2.1, '#111'); fillCircle(5.5, -4, 2.1, '#111');
+    ctx.restore();
+  }
+
+  function drawLeapingMoles() { leapingMoles.forEach(lm => drawMoleBody(lm.x, lm.y, 1.45)); }
+
+  function drawCrackNetworkOverlay() {
+    if (!networkEdges.length && crackNodes.length < 2) return;
+    ctx.save(); ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+    const glowPulse = 0.65 + 0.3 * Math.sin(timeTick * 0.12);
+
+    networkEdges.forEach(ed => {
+      const x1 = ed.a.x, x2 = ed.b.x;
+      const y1 = Math.min(H - 12, getGroundYAt(x1) + 26), y2 = Math.min(H - 12, getGroundYAt(x2) + 26);
+      const mx1 = x1 + (x2 - x1) * 0.33, mx2 = x1 + (x2 - x1) * 0.66;
+      const sgn = ed.seed % 2 === 0 ? 1 : -1;
+      const my1 = Math.min(H - 10, (y1 * 0.67 + y2 * 0.33) + sgn * 9);
+      const my2 = Math.min(H - 10, (y1 * 0.33 + y2 * 0.67) - sgn * 8);
+
+      ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(mx1, my1); ctx.lineTo(mx2, my2); ctx.lineTo(x2, y2);
+      ctx.strokeStyle = `rgba(255, 224, 102, ${0.88 * glowPulse})`; ctx.lineWidth = 8.5; ctx.stroke();
+      ctx.strokeStyle = '#120802'; ctx.lineWidth = 4.2; ctx.stroke();
+    });
+
+    crackNodes.forEach(nd => {
+      const ny = Math.min(H - 12, getGroundYAt(nd.x) + 26);
+      fillCircle(nd.x, ny, 7 * nd.pulse, '#ffe066');
+      strokeCircle(nd.x, ny, 7 * nd.pulse, '#2e1505', 2.4);
+    });
+
+    networkClusters.forEach(cl => {
+      const badgeX = Math.max(80, Math.min(W - 60, cl.cx)), badgeY = Math.min(H - 22, getGroundYAt(badgeX) + 46);
+      const col = cl.count >= 5 ? '#ff7043' : (cl.count >= 3 ? '#ffca28' : '#fff59d');
+      const dotR = 6.2, gap = 15, pillW = Math.max(46, cl.count * gap + 18);
+
+      fillRRect(badgeX - pillW * 0.5, badgeY - 13, pillW, 26, 13, 'rgba(38, 20, 8, 0.85)');
+      ctx.strokeStyle = col; ctx.lineWidth = 2.6; ctx.stroke();
+
+      const startDotX = badgeX - ((cl.count - 1) * gap) * 0.5;
+      for (let k = 0; k < cl.count; k++) {
+        const bounce = Math.sin(timeTick * 0.16 + k * 0.7) * 1.6;
+        fillCircle(startDotX + k * gap, badgeY + bounce, dotR, col);
+        fillCircle(startDotX + k * gap - 1.8, badgeY + bounce - 1.8, 2.0, '#ffffff');
+      }
+    });
+    ctx.restore();
+  }
+
+  function drawTinyPocketSoilRim() {
+    items.forEach(it => {
+      if (it.def.cat !== 'tiny' || !it.onGround || it.grabbed) return;
+      const baseSurf = getBaseGroundSurfaceAt(it.x), pocketBottom = getGroundYAt(it.x), halfW = it.def.w * 0.56;
+      ctx.save(); ctx.fillStyle = '#9e6b3b';
+      ctx.beginPath();
+      ctx.moveTo(it.x - halfW - 4, baseSurf + 2);
+      ctx.quadraticCurveTo(it.x, pocketBottom + 5, it.x + halfW + 4, baseSurf + 2);
+      ctx.quadraticCurveTo(it.x, pocketBottom - 2.5, it.x - halfW - 4, baseSurf + 2);
+      ctx.closePath(); ctx.fill();
+      fillEllipse(it.x - halfW - 3, baseSurf + 1, 5.5, 3, -0.2, '#b5804c');
+      fillEllipse(it.x + halfW + 3, baseSurf + 1, 5.5, 3, 0.2, '#b5804c');
+      ctx.restore();
+    });
+  }
+
+  function drawBottomLeftDepthScale() {
+    const gx = 12, gy = GROUND_Y - 4, gw = 44, gh = H - GROUND_Y - 2, maxScalePx = 108;
+    ctx.save();
+    fillRRect(gx, gy, gw, gh, 10, 'rgba(255, 248, 232, 0.88)');
+    ctx.strokeStyle = '#4e342e'; ctx.lineWidth = 2.5; ctx.stroke();
+
+    const barX = gx + 10, barY = GROUND_Y + 4, barW = 10, barH = maxScalePx;
+    fillRRect(barX, barY, barW, barH, 5, 'rgba(78, 52, 46, 0.2)');
+
+    const fillH = Math.min(barH, Math.max(0, displayRecordDepth));
+    if (fillH > 0.5) {
+      const grad = ctx.createLinearGradient(0, barY, 0, barY + barH);
+      grad.addColorStop(0, '#ffb300'); grad.addColorStop(0.5, '#ff7043'); grad.addColorStop(1, '#d32f2f');
+      fillRRect(barX, barY, barW, fillH, 5, grad);
+    }
+
+    ctx.strokeStyle = '#3e2723';
+    for (let d = 0; d <= maxScalePx; d += 18) {
+      const ty = barY + d, isMajor = (d % 36 === 0);
+      ctx.lineWidth = isMajor ? 2.6 : 1.8;
+      ctx.beginPath(); ctx.moveTo(gx + 23, ty); ctx.lineTo(gx + (isMajor ? 38 : 33), ty); ctx.stroke();
+    }
+
+    ctx.save(); ctx.translate(gx + 38, barY + fillH); ctx.scale(gaugePopAnim, gaugePopAnim);
+    fillPoly([[-14, 0], [8, -9], [8, 9]], '#e53935', '#ffffff', 2.2);
+    ctx.restore(); ctx.restore();
+  }
+
+  function drawStrainRipples() {
+    strainRipples.forEach(rp => {
+      if (rp.delay > 0) return;
+      ctx.save();
+      ctx.strokeStyle = `rgba(35, 16, 5, ${rp.alpha * 0.82})`; ctx.lineWidth = rp.lw;
+      ctx.beginPath(); ctx.ellipse(rp.x, rp.y, rp.rx, rp.ry, 0, 0, Math.PI * 2); ctx.stroke();
+      ctx.strokeStyle = `rgba(255, 232, 135, ${rp.alpha * 0.75})`; ctx.lineWidth = Math.max(1.5, rp.lw - 1.4);
+      ctx.beginPath(); ctx.ellipse(rp.x, rp.y, rp.rx * 0.78, rp.ry * 0.78, 0, 0, Math.PI * 2); ctx.stroke();
+      ctx.restore();
+    });
+  }
+
+  function drawTruck(tr) {
+    const isEmptyBed = !items.some(it => !it.grabbed && it.onTruck === tr.id);
+    const heavyActive = tr.hasTinyOnBed, lightFloatActive = tr.hasHugeOnBed;
+
+    if (tr.floatLift < -2) {
+      const shadowScale = Math.max(0.65, 1 + tr.floatLift * 0.01);
+      fillEllipse(tr.x, getBaseGroundSurfaceAt(tr.x) + 4, 155 * shadowScale, 12 * shadowScale, 0, 'rgba(25, 45, 30, 0.22)');
+    }
+
+    ctx.save();
+    ctx.translate(tr.x, GROUND_Y + tr.sink + tr.floatLift + tr.bounceAnim);
+    ctx.rotate(tr.tilt);
+
+    const springCompress = heavyActive ? Math.max(4, 12 - tr.sink * 0.08) : (lightFloatActive ? 27 : Math.max(5, 22 - tr.sink * 0.17));
+    [-108, 0, 108].forEach(wx => {
+      ctx.strokeStyle = '#455a64'; ctx.lineWidth = 4.5;
+      ctx.beginPath();
+      ctx.moveTo(wx - 11, -32 + tr.bedFloatLift * 0.5);
+      ctx.lineTo(wx + 11, -32 + springCompress * 0.5 + tr.bedFloatLift * 0.25);
+      ctx.lineTo(wx - 11, -32 + springCompress);
+      ctx.stroke();
+    });
+
+    const isFlat = tr.kind === 'flatbed', dirSign = isFlat ? 1 : -1;
+    ctx.fillStyle = '#546e7a'; ctx.fillRect(isFlat ? 82 : -90, -130, 8, 32);
+    ctx.fillStyle = '#37474f'; ctx.fillRect(isFlat ? -164 : -160, -42, isFlat ? 322 : 318, 16);
+
+    ctx.save();
+    ctx.translate(0, tr.bedFloatLift);
+    ctx.fillStyle = tr.colorMain;
+    ctx.beginPath();
+    isFlat ? ctx.moveTo(tr.bedLocalX, -38) : ctx.moveTo(tr.bedLocalX - 8, -80);
+    for (let s = 0; s <= 28; s++) {
+      const rx = tr.bedLocalX + (tr.bedLocalW * s) / 28;
+      ctx.lineTo(rx, -56 + getTruckLocalDentAt(tr, rx) * (isFlat ? 0.78 : 0.8));
+    }
+    if (!isFlat) ctx.lineTo(tr.bedLocalX + tr.bedLocalW + 10, -78);
+    ctx.lineTo(tr.bedLocalX + tr.bedLocalW, -38);
+    if (!isFlat) ctx.lineTo(tr.bedLocalX, -38);
+    ctx.closePath(); ctx.fill();
+
+    ctx.strokeStyle = isFlat ? '#ffffff' : '#fff3e0'; ctx.lineWidth = 3;
+    ctx.beginPath();
+    for (let s = 0; s <= 28; s++) {
+      const rx = tr.bedLocalX + (tr.bedLocalW * s) / 28;
+      const py = (isFlat ? -52 : -54) + getTruckLocalDentAt(tr, rx) * (isFlat ? 0.78 : 0.8);
+      s === 0 ? ctx.moveTo(rx, py) : ctx.lineTo(rx, py);
+    }
+    ctx.stroke();
+
+    drawTruckBedCracks(tr, isFlat ? -52 : -54);
+    if (isEmptyBed) drawEmptyBedGuideZone(tr.bedLocalX + (isFlat ? 8 : 10), isFlat ? -124 : -126, tr.bedLocalW - (isFlat ? 16 : 20), 66);
+    ctx.restore();
+
+    fillRRect(isFlat ? 86 : -172, -122, 86, 84, isFlat ? [10, 24, 4, 4] : [24, 10, 4, 4], tr.colorMain);
+    fillRRect(isFlat ? 108 : -162, -110, 54, 38, isFlat ? [6, 18, 4, 4] : [18, 6, 4, 4], '#b3e5fc');
+
+    if (stage >= 2) fillPoly([[172 * dirSign, -62], [280 * dirSign, -94], [280 * dirSign, -24]], 'rgba(255, 249, 170, 0.35)');
+    fillCircle(170 * dirSign, -60, 8, '#fff59d');
+    drawTruckEyes(146 * dirSign, -89, heavyActive, lightFloatActive);
+
+    const baseSquash = Math.min(0.24, tr.sink * 0.0025);
+    const squash = heavyActive ? Math.max(0.38, Math.min(0.48, 0.34 + tr.sink * 0.002)) : (lightFloatActive ? -0.05 : baseSquash);
+    [-118, -22, 110].forEach(wx => {
+      ctx.save();
+      ctx.translate(wx, -23 + Math.max(0, squash) * 23);
+      ctx.scale(1 + squash * 0.95, 1 - squash * 0.88);
+      fillCircle(0, 0, 27, '#263238'); fillCircle(0, 0, 12, '#cfd8dc');
+      ctx.restore();
+    });
+    ctx.restore();
+  }
+
+  function drawEmptyBedGuideZone(x, y, w, h) {
+    ctx.save();
+    const pulse = 0.72 + 0.25 * Math.sin(timeTick * 0.08);
+    fillRRect(x, y, w, h, 14, `rgba(255, 255, 255, ${0.14 * pulse})`);
+    ctx.strokeStyle = `rgba(255, 255, 255, ${0.92 * pulse})`;
+    ctx.lineWidth = 3.5; ctx.setLineDash([10, 8]); ctx.lineDashOffset = -(timeTick * 0.45);
+    ctx.beginPath(); ctx.roundRect(x, y, w, h, 14); ctx.stroke(); ctx.setLineDash([]);
+    const cx = x + w * 0.5, cy = y + h * 0.5 + Math.sin(timeTick * 0.1) * 4;
+    fillPoly([[cx - 6, cy - 12], [cx + 6, cy - 12], [cx + 6, cy], [cx + 14, cy], [cx, cy + 14], [cx - 14, cy], [cx - 6, cy]], `rgba(255, 248, 196, ${0.88 * pulse})`);
+    ctx.restore();
+  }
+
+  function drawTruckBedCracks(tr, topBaseY) {
+    ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+    tr.bedCracks.forEach(bc => {
+      const baseDent = getTruckLocalDentAt(tr, bc.relX) * 0.78;
+      ctx.beginPath();
+      bc.pts.forEach((p, idx) => {
+        const px = Math.max(tr.bedLocalX + 4, Math.min(tr.bedLocalX + tr.bedLocalW - 4, bc.relX + p.dx));
+        const py = Math.min(-37, topBaseY + baseDent + p.dy);
+        idx === 0 ? ctx.moveTo(px, py) : ctx.lineTo(px, py);
+      });
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.7)'; ctx.lineWidth = 4.2; ctx.stroke();
+      ctx.strokeStyle = '#090502'; ctx.lineWidth = 2.5; ctx.stroke();
+    });
+  }
+
+  function drawTruckEyes(ex, ey, dizzySwirl, happyFloat) {
+    ctx.save();
+    if (dizzySwirl) {
+      fillCircle(ex, ey, 10.5, '#ffffff'); strokeCircle(ex, ey, 10.5, '#263238', 2.2);
+      ctx.save(); ctx.translate(ex, ey); ctx.rotate(timeTick * 0.22);
+      ctx.strokeStyle = '#1b262c'; ctx.lineWidth = 2.3; ctx.lineCap = 'round';
+      ctx.beginPath();
+      for (let a = 0; a < Math.PI * 3.8; a += 0.25) {
+        const r = a * 0.78;
+        a === 0 ? ctx.moveTo(Math.cos(a) * r, Math.sin(a) * r) : ctx.lineTo(Math.cos(a) * r, Math.sin(a) * r);
+      }
+      ctx.stroke(); ctx.restore();
+      const dropOff = (timeTick * 0.35) % 8;
+      ctx.fillStyle = '#4fc3f7';
+      ctx.beginPath();
+      ctx.moveTo(ex - 16, ey - 14 + dropOff);
+      ctx.quadraticCurveTo(ex - 11, ey - 4 + dropOff, ex - 16, ey - 2 + dropOff);
+      ctx.quadraticCurveTo(ex - 21, ey - 4 + dropOff, ex - 16, ey - 14 + dropOff);
+      ctx.fill();
+    } else if (happyFloat) {
+      ctx.strokeStyle = '#263238'; ctx.lineWidth = 3.0; ctx.lineCap = 'round';
+      ctx.beginPath(); ctx.arc(ex, ey + 2, 6.5, Math.PI * 1.1, Math.PI * 1.9); ctx.stroke();
+    } else {
+      fillCircle(ex, ey, 5.2, '#263238'); fillCircle(ex + 1.6, ey - 1.6, 1.8, '#fff');
+    }
+    ctx.restore();
+  }
+
+  function drawPet(an, isDog) {
+    const gy = getBackSceneryYAt(an.x) + 3;
+    const hop = an.state === 'walk' ? Math.abs(Math.sin(timeTick * (isDog ? 0.18 : 0.2) + (isDog ? 0 : 1))) * (isDog ? 3.5 : 3) : 0;
+    const bodyCol = isDog ? '#e09448' : '#f5ab35';
+    ctx.save(); ctx.translate(an.x, gy - hop); ctx.scale(an.dir * 1.05, 1.05);
+    ctx.strokeStyle = isDog ? '#d98a3c' : '#f39c12'; ctx.lineWidth = isDog ? 5 : 4; ctx.lineCap = 'round';
+    ctx.beginPath();
+    if (isDog) { ctx.moveTo(-16, -16); ctx.quadraticCurveTo(-28, -28 + Math.sin(an.tailPhase) * 6, -20, -32); }
+    else { ctx.moveTo(-14, -13); ctx.quadraticCurveTo(-26, -24, -20 + Math.sin(an.tailPhase) * 5, -34); }
+    ctx.stroke();
+    fillEllipse(0, isDog ? -14 : -12, isDog ? 18 : 15, isDog ? 11 : 9.5, 0, bodyCol);
+    ctx.fillRect(isDog ? -13 : -11, isDog ? -8 : -7, isDog ? 5 : 4, isDog ? 8 : 7);
+    ctx.fillRect(isDog ? 8 : 7, isDog ? -8 : -7, isDog ? 5 : 4, isDog ? 8 : 7);
+    ctx.save(); ctx.translate(isDog ? 14 : 12, isDog ? -22 : -20); ctx.rotate(an.curiousTilt);
+    fillCircle(0, 0, isDog ? 12 : 10.5, bodyCol);
+    if (isDog) { ctx.fillStyle = '#fff5e6'; ctx.beginPath(); ctx.arc(3, 4, 8, 0, Math.PI); ctx.fill(); ctx.fillStyle = '#c4772d'; }
+    ctx.beginPath();
+    if (isDog) { ctx.moveTo(-8, -8); ctx.lineTo(-3, -19); ctx.lineTo(2, -10); ctx.moveTo(2, -10); ctx.lineTo(8, -19); ctx.lineTo(10, -7); }
+    else { ctx.moveTo(-8, -6); ctx.lineTo(-5, -17); ctx.lineTo(1, -9); ctx.moveTo(1, -9); ctx.lineTo(7, -17); ctx.lineTo(9, -6); }
+    ctx.fill();
+    fillCircle(isDog ? 5 : 4, isDog ? -2 : -1, isDog ? 2.2 : 2, '#222');
+    fillCircle(isDog ? 11 : 9, 2, isDog ? 2.5 : 1.8, isDog ? '#222' : '#ff8a80');
+    ctx.restore(); ctx.restore();
+  }
+  const drawDog = d => drawPet(d, true);
+  const drawCat = c => drawPet(c, false);
+
+  function drawBird(b) {
+    ctx.save(); ctx.translate(b.x, b.y); ctx.scale((b.tx - b.x) >= 0 ? 1 : -1, 1);
+    fillEllipse(0, 0, 11, 7.5, 0, b.color);
+    const flap = b.perchedOn ? 2 : Math.sin(timeTick * 0.45 + b.x) * 8;
+    fillEllipse(-2, -2, 6.5, Math.abs(flap) + 2, -0.3, '#ffffff');
+    fillPoly([[9, -1], [16, 1], [9, 3]], '#ffb300');
+    fillCircle(5, -2, 1.7, '#111');
+    ctx.restore();
+  }
+
+  function drawTinyHeavyAura(it) {
+    const accumScale = 1 + Math.min(0.45, totalSinkAccum / 200), pulse = 1 + Math.sin(timeTick * 0.12 + it.uid) * 0.1;
+    ctx.save();
+    fillEllipse(0, it.def.h * 0.34, 24 * pulse * accumScale, 7.5 * pulse, 0, 'rgba(28, 14, 5, 0.34)');
+    if (it.grabbed) {
+      ctx.strokeStyle = 'rgba(255, 215, 90, 0.85)'; ctx.lineWidth = 3.5; ctx.setLineDash([6, 5]);
+      ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(pointer.x - it.x, pointer.y - it.y); ctx.stroke(); ctx.setLineDash([]);
+    }
+    ctx.restore();
+  }
+
+  function drawHugeFluffAndWindVortex(it) {
+    if (it.onTruck >= 0) return;
+    ctx.save();
+    const rx = it.def.w * 0.56 + 22, ry = it.def.h * 0.52 + 20;
+    for (let s = 0; s < 3; s++) {
+      const orbitA = it.floatPhase * 0.55 + (Math.PI * 2 * s) / 3 + it.uid;
+      ctx.save();
+      ctx.translate(Math.cos(orbitA) * rx * 0.88, Math.sin(orbitA) * ry * 0.82);
+      ctx.rotate(orbitA + Math.PI * 0.5);
+      ctx.strokeStyle = `rgba(255, 255, 255, ${0.46 + 0.2 * Math.sin(it.floatPhase * 1.4 + s)})`;
+      ctx.lineWidth = 2.4; ctx.lineCap = 'round';
+      ctx.beginPath(); ctx.moveTo(-24, 5); ctx.quadraticCurveTo(-6, -5, 10, 0);
+      for (let a = 0; a <= Math.PI * 2.6; a += 0.32) {
+        const sr = 9.5 * (1 - a / (Math.PI * 3.1));
+        ctx.lineTo(10 + Math.cos(a) * sr, -8 + Math.sin(a) * sr);
+      }
+      ctx.stroke(); ctx.restore();
+    }
+    (it.fluffSeeds || []).forEach((sd, idx) => {
+      const ang = sd.baseAng + timeTick * sd.spd, bob = Math.sin(timeTick * 0.05 + sd.bobOffset) * 9;
+      ctx.save();
+      ctx.translate(Math.cos(ang) * (rx * sd.distRatio) + bob * 0.6, Math.sin(ang) * (ry * sd.distRatio) + bob);
+      ctx.rotate(Math.sin(timeTick * 0.04 + idx) * 0.35);
+      drawFluffSeedShape(sd.size);
+      ctx.restore();
+    });
+    ctx.restore();
+  }
+
+  function drawItem(it) {
+    ctx.save();
+    const shudX = it.shudderTick > 0 ? (Math.random() - 0.5) * 3.5 : 0;
+    const shudY = it.shudderTick > 0 ? (Math.random() - 0.5) * 2.5 : 0;
+    ctx.translate(it.x + shudX, it.y + shudY);
+    if (it.def.cat === 'tiny') drawTinyHeavyAura(it);
+    else if (it.def.cat === 'huge') drawHugeFluffAndWindVortex(it);
+    ctx.rotate(it.angle);
+    const sq = it.bounceSquash || 1;
+    ctx.scale(it.scaleAnim * sq, it.scaleAnim * (2 - sq));
+    drawItemGraphicById(it.def.id, it.def.w, it.def.h);
+    ctx.restore();
+  }
+
+  function drawItemGraphicById(id, w, h) {
+    const hw = w * 0.5, hh = h * 0.5;
+    switch (id) {
+      case 'building': {
+        fillRRect(-hw, -hh, w, h, 10, '#5c9ad2');
+        ctx.strokeStyle = '#3b73a8'; ctx.lineWidth = 4; ctx.stroke();
+        ctx.fillStyle = '#cfd8dc'; ctx.fillRect(-28, -hh - 16, 56, 16);
+        ctx.strokeStyle = '#90a4ae'; ctx.beginPath(); ctx.moveTo(0, -hh - 16); ctx.lineTo(0, -hh - 48); ctx.stroke();
+        fillCircle(0, -hh - 50, 5.5, '#ff5252');
+        for (let r = 0; r < 9; r++) for (let c = 0; c < 4; c++) {
+          ctx.fillStyle = (r + c) % 3 === 0 ? '#fff9c4' : '#bbdefb';
+          ctx.fillRect(-hw + 18 + c * 36, -hh + 22 + r * 40, 24, 27);
+        }
+        ctx.fillStyle = '#263238'; ctx.fillRect(-26, hh - 38, 52, 38);
+        break;
+      }
+      case 'elephant': {
+        fillEllipse(-15, 10, 86, 65, 0, '#90a4ae');
+        [-75, -34, 16, 54].forEach(lx => { fillRRect(lx - 15, 44, 30, 52, 8, '#90a4ae'); ctx.fillStyle = '#cfd8dc'; ctx.fillRect(lx - 11, 88, 22, 6); });
+        fillCircle(65, -16, 48, '#9eaeb8');
+        ctx.strokeStyle = '#9eaeb8'; ctx.lineWidth = 25; ctx.lineCap = 'round';
+        ctx.beginPath(); ctx.moveTo(98, -4); ctx.quadraticCurveTo(126, 38, 108 + Math.sin(timeTick * 0.05) * 10, 65); ctx.stroke();
+        fillEllipse(28, -14, 32, 44, -0.2, '#78909c'); fillEllipse(30, -12, 19, 30, -0.2, '#f8bbd0');
+        ctx.fillStyle = '#fffde7'; ctx.beginPath(); ctx.moveTo(86, 14); ctx.quadraticCurveTo(108, 24, 116, 8); ctx.quadraticCurveTo(100, 6, 86, 4); ctx.fill();
+        fillCircle(82, -24, 5.2, '#263238');
+        break;
+      }
+      case 'bus': {
+        fillRRect(-hw, -hh, w, h - 16, 16, '#e53935');
+        ctx.fillStyle = '#ffcdd2'; ctx.fillRect(-hw + 4, -6, w - 8, 8);
+        ctx.fillStyle = '#e1f5fe';
+        for (let i = 0; i < 5; i++) {
+          ctx.beginPath(); ctx.roundRect(-hw + 18 + i * 44, -hh + 15, 34, 35, 5); ctx.roundRect(-hw + 18 + i * 44, 10, 34, 34, 5); ctx.fill();
+        }
+        [-72, 72].forEach(wx => { fillCircle(wx, hh - 16, 21, '#263238'); fillCircle(wx, hh - 16, 9.5, '#eceff1'); });
+        break;
+      }
+      case 'piano': {
+        ctx.fillStyle = '#212121'; ctx.fillRect(-76, 18, 13, 60); ctx.fillRect(62, 18, 13, 60); ctx.fillRect(8, 18, 11, 52);
+        ctx.strokeStyle = '#ffb300'; ctx.lineWidth = 4; ctx.beginPath(); ctx.moveTo(26, -8); ctx.lineTo(54, -65); ctx.stroke();
+        fillPoly([[-86, -10], [72, -78], [78, -60], [-82, 2]], '#2c2f36');
+        fillRRect(-90, -12, 180, 44, 8, '#1c1e24');
+        ctx.fillStyle = '#ffffff'; ctx.fillRect(-84, 4, 92, 19);
+        ctx.fillStyle = '#111111';
+        for (let k = 0; k < 7; k++) if (k !== 2 && k !== 6) ctx.fillRect(-78 + k * 12.5, 4, 7, 11);
+        break;
+      }
+      case 'fridge': {
+        fillRRect(-hw, -hh, w, h, 14, '#e0f7fa');
+        ctx.strokeStyle = '#80deea'; ctx.lineWidth = 4; ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(-hw, -24); ctx.lineTo(hw, -24); ctx.stroke();
+        ctx.fillStyle = '#4dd0e1'; ctx.beginPath(); ctx.roundRect(-hw + 15, -82, 11, 45, 5); ctx.roundRect(-hw + 15, -6, 11, 60, 5); ctx.fill();
+        fillCircle(20, -72, 10, '#ff5252'); fillCircle(36, 18, 9, '#ffd54f');
+        break;
+      }
+      case 'dino': {
+        ctx.fillStyle = '#66bb6a';
+        ctx.beginPath(); ctx.moveTo(-45, 56); ctx.quadraticCurveTo(-122, 64, -128, 24); ctx.quadraticCurveTo(-95, 34, -40, 22); ctx.fill();
+        fillEllipse(-15, 48, 66, 48, 0, '#66bb6a');
+        [-58, -24, 10, 40].forEach(lx => fillRRect(lx - 11, 76, 22, 60, 8, '#66bb6a'));
+        ctx.strokeStyle = '#66bb6a'; ctx.lineWidth = 31; ctx.lineCap = 'round';
+        ctx.beginPath(); ctx.moveTo(28, 25); ctx.quadraticCurveTo(58, -56, 78, -115); ctx.stroke();
+        fillEllipse(90, -118, 29, 21, 0.1, '#66bb6a');
+        ctx.fillStyle = '#a5d6a7'; ctx.beginPath(); ctx.arc(-28, 26, 11, 0, Math.PI * 2); ctx.arc(-2, 22, 13, 0, Math.PI * 2); ctx.arc(16, 36, 10, 0, Math.PI * 2); ctx.fill();
+        fillCircle(98, -122, 4.8, '#263238');
+        break;
+      }
+      case 'dino_fossil': {
+        ctx.save(); ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+        const bone = '#f7efe1', outline = '#7a5c3e';
+        ctx.beginPath(); ctx.moveTo(-142, 34); ctx.quadraticCurveTo(-85, 52, -35, 18); ctx.quadraticCurveTo(22, -10, 62, -55);
+        ctx.strokeStyle = outline; ctx.lineWidth = 15; ctx.stroke();
+        ctx.strokeStyle = bone; ctx.lineWidth = 9; ctx.stroke();
+        for (let r = 0; r < 5; r++) {
+          ctx.beginPath(); ctx.arc(-32 + r * 17, 32 - r * 7, 28, -Math.PI * 0.45, Math.PI * 0.55);
+          ctx.strokeStyle = outline; ctx.lineWidth = 10; ctx.stroke();
+          ctx.strokeStyle = bone; ctx.lineWidth = 5.5; ctx.stroke();
+        }
+        [[-38, 32, -52, 92], [18, 18, 8, 92]].forEach(([x0, y0, x1, y1]) => {
+          ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo((x0 + x1) * 0.5 + 10, (y0 + y1) * 0.5); ctx.lineTo(x1, y1);
+          ctx.strokeStyle = outline; ctx.lineWidth = 14; ctx.stroke();
+          ctx.strokeStyle = bone; ctx.lineWidth = 8; ctx.stroke();
+          fillRRect(x1 - 12, y1 - 4, 28, 10, 4, bone);
+        });
+        ctx.save(); ctx.translate(88, -68);
+        ctx.fillStyle = bone; ctx.strokeStyle = outline; ctx.lineWidth = 4;
+        ctx.beginPath(); ctx.moveTo(-26, -24); ctx.quadraticCurveTo(24, -34, 52, -6); ctx.lineTo(48, 12); ctx.lineTo(-10, 12); ctx.lineTo(-26, -4); ctx.closePath(); ctx.fill(); ctx.stroke();
+        fillPoly([[-14, 18], [44, 22], [38, 32], [-18, 28]], bone, outline, 4);
+        fillCircle(8, -8, 9, '#3e2723'); fillCircle(34, -4, 4, '#3e2723');
+        for (let t = 0; t < 4; t++) fillPoly([[2 + t * 11, 12], [6 + t * 11, 20], [10 + t * 11, 12]], '#ffffff');
+        ctx.restore(); ctx.restore();
+        break;
+      }
+      case 'ship': {
+        ctx.fillStyle = '#ffffff'; ctx.beginPath(); ctx.roundRect(-100, -54, 194, 44, 8); ctx.roundRect(-68, -84, 132, 34, 6); ctx.fill();
+        ctx.fillStyle = '#ef5350'; ctx.fillRect(-20, -110, 36, 28);
+        ctx.fillStyle = '#263238'; ctx.fillRect(-20, -110, 36, 9);
+        fillPoly([[-142, -12], [144, -12], [110, 65], [-118, 65]], '#1e88e5');
+        ctx.fillStyle = '#e53935'; ctx.fillRect(-120, 46, 234, 15);
+        for (let i = -84; i <= 84; i += 33) fillCircle(i, 16, 7.5, '#fff59d');
+        break;
+      }
+      case 'ferris': {
+        ctx.strokeStyle = '#78909c'; ctx.lineWidth = 8.5;
+        ctx.beginPath(); ctx.moveTo(-60, hh); ctx.lineTo(0, -10); ctx.lineTo(60, hh); ctx.stroke();
+        const rot = timeTick * 0.015, R = 108;
+        strokeCircle(0, -16, R, '#ff7043', 6.5); strokeCircle(0, -16, R * 0.6, '#ff7043', 3);
+        const gCols = ['#ef5350', '#ab47bc', '#29b6f6', '#66bb6a', '#ffa726', '#ffee58', '#ec407a', '#26c6da'];
+        for (let i = 0; i < 8; i++) {
+          const a = rot + (Math.PI * 2 * i) / 8, gx = Math.cos(a) * R, gy = -16 + Math.sin(a) * R;
+          ctx.strokeStyle = '#ffab91'; ctx.lineWidth = 2.5;
+          ctx.beginPath(); ctx.moveTo(0, -16); ctx.lineTo(gx, gy); ctx.stroke();
+          fillRRect(gx - 14, gy, 28, 23, 6, gCols[i]);
+        }
+        fillCircle(0, -16, 15, '#ffd54f');
+        break;
+      }
+      case 'tower': {
+        [
+          [-hh, -hh + 88, 9, 24, '#ef5350'], [-hh + 88, -40, 24, 38, '#ffffff'],
+          [-40, 56, 38, 60, '#ef5350'], [56, 128, 60, 82, '#ffffff'], [128, hh, 82, 114, '#ef5350']
+        ].forEach(([y0, y1, w0, w1, col]) => fillPoly([[-w0 * 0.5, y0], [w0 * 0.5, y0], [w1 * 0.5, y1], [-w1 * 0.5, y1]], col));
+        ctx.fillStyle = 'rgba(255,255,255,0.45)'; ctx.beginPath(); ctx.arc(0, hh, 36, Math.PI, 0); ctx.fill();
+        ctx.fillStyle = '#eceff1'; ctx.beginPath(); ctx.roundRect(-45, 32, 90, 25, 6); ctx.roundRect(-28, -70, 56, 19, 4); ctx.fill();
+        ctx.fillStyle = '#4fc3f7'; ctx.fillRect(-36, 38, 72, 13);
+        break;
+      }
+      case 'rocket': {
+        ctx.fillStyle = '#e53935';
+        ctx.beginPath(); ctx.moveTo(-40, 68); ctx.lineTo(-72, 152); ctx.lineTo(-32, 134); ctx.moveTo(40, 68); ctx.lineTo(72, 152); ctx.lineTo(32, 134); ctx.fill();
+        ctx.fillStyle = '#f5f7fa';
+        ctx.beginPath(); ctx.moveTo(0, -hh); ctx.quadraticCurveTo(56, -68, 45, 134); ctx.lineTo(-45, 134); ctx.quadraticCurveTo(-56, -68, 0, -hh); ctx.fill();
+        ctx.fillStyle = '#e53935';
+        ctx.beginPath(); ctx.moveTo(0, -hh); ctx.quadraticCurveTo(30, -124, 34, -100); ctx.lineTo(-34, -100); ctx.quadraticCurveTo(-30, -124, 0, -hh); ctx.fill();
+        [-40, 28].forEach(wy => { fillCircle(0, wy, 21, '#90a4ae'); fillCircle(0, wy, 15, '#4fc3f7'); });
+        ctx.fillStyle = '#455a64'; ctx.fillRect(-25, 134, 50, 18);
+        break;
+      }
+      case 'sofa': {
+        fillRRect(-50, -32, 100, 48, 13, '#43a047');
+        ctx.fillStyle = '#66bb6a'; ctx.beginPath(); ctx.roundRect(-55, -12, 20, 38, 8); ctx.roundRect(35, -12, 20, 38, 8); ctx.roundRect(-38, 0, 76, 25, 6); ctx.fill();
+        ctx.fillStyle = '#795548'; ctx.fillRect(-45, 25, 8, 10); ctx.fillRect(37, 25, 8, 10);
+        break;
+      }
+      case 'bicycle': {
+        [-32, 32].forEach(wx => strokeCircle(wx, 16, 18, '#37474f', 4.5));
+        ctx.strokeStyle = '#00acc1'; ctx.lineWidth = 5;
+        ctx.beginPath(); ctx.moveTo(-32, 16); ctx.lineTo(-4, 16); ctx.lineTo(16, -12); ctx.lineTo(-16, -12); ctx.closePath();
+        ctx.moveTo(32, 16); ctx.lineTo(14, -21); ctx.lineTo(23, -25); ctx.stroke();
+        ctx.fillStyle = '#5d4037'; ctx.fillRect(-25, -18, 18, 6);
+        break;
+      }
+      case 'crate': {
+        ctx.fillStyle = '#ef5350'; ctx.beginPath(); ctx.arc(-18, -27, 13, 0, Math.PI * 2); ctx.arc(0, -30, 14, 0, Math.PI * 2); ctx.arc(18, -26, 13, 0, Math.PI * 2); ctx.fill();
+        fillRRect(-39, -25, 78, 60, 6, '#d49a5a');
+        ctx.strokeStyle = '#8d5524'; ctx.lineWidth = 3.5; ctx.strokeRect(-36, -22, 72, 54);
+        ctx.beginPath(); ctx.moveTo(-36, -4); ctx.lineTo(36, -4); ctx.moveTo(-36, 14); ctx.lineTo(36, 14); ctx.moveTo(-34, -20); ctx.lineTo(34, 30); ctx.stroke();
+        break;
+      }
+      case 'watermelon': {
+        fillCircle(0, 0, 38, '#43a047');
+        ctx.strokeStyle = '#1b5e20'; ctx.lineWidth = 5.5;
+        [-18, 0, 18].forEach(ox => { ctx.beginPath(); ctx.moveTo(ox * 0.4, -36); ctx.quadraticCurveTo(ox * 1.4, 0, ox * 0.4, 36); ctx.stroke(); });
+        break;
+      }
+      case 'marble': {
+        const g = ctx.createRadialGradient(-5, -6, 2, 0, 0, 18);
+        g.addColorStop(0, '#81d4fa'); g.addColorStop(0.55, '#0288d1'); g.addColorStop(1, '#01579b');
+        fillCircle(0, 0, 17, g); strokeCircle(0, 0, 17, '#ffffff', 2.2);
+        ctx.strokeStyle = '#b3e5fc'; ctx.lineWidth = 4; ctx.beginPath(); ctx.arc(0, 0, 9, 0.3, 2.7); ctx.stroke();
+        fillCircle(-6, -6, 4.5, '#ffffff');
+        break;
+      }
+      case 'bean': {
+        fillEllipse(0, 1, 18, 13, -0.18, '#689f38');
+        ctx.strokeStyle = '#33691e'; ctx.lineWidth = 2.5; ctx.stroke();
+        ctx.strokeStyle = '#3e2723'; ctx.lineWidth = 3; ctx.beginPath(); ctx.arc(2, -9, 8, -0.8, 0.5); ctx.stroke();
+        fillEllipse(-5, -3, 6.5, 3.2, -0.2, '#c5e1a5');
+        break;
+      }
+      case 'button': {
+        fillCircle(0, 0, 18, '#e53935'); strokeCircle(0, 0, 18, '#8e0000', 2.5);
+        strokeCircle(0, 0, 13.5, '#ffcdd2', 2.2);
+        [[-5.2, -5.2], [5.2, -5.2], [-5.2, 5.2], [5.2, 5.2]].forEach(([bx, by]) => fillCircle(bx, by, 2.6, '#4a0d0d'));
+        break;
+      }
+      case 'screw': {
+        ctx.strokeStyle = '#37474f'; ctx.lineWidth = 2.2;
+        fillRRect(-14, -17, 28, 9, 4, '#b0bec5'); ctx.stroke();
+        fillRRect(-7, -8, 14, 24, 3, '#90a4ae'); ctx.stroke();
+        ctx.lineWidth = 2.6;
+        ctx.beginPath(); ctx.moveTo(-8, -2); ctx.lineTo(8, 1); ctx.moveTo(-8, 4); ctx.lineTo(8, 7); ctx.moveTo(-8, 10); ctx.lineTo(8, 13); ctx.stroke();
+        break;
+      }
+      case 'acorn': {
+        ctx.strokeStyle = '#4e2c0e'; ctx.lineWidth = 2.2;
+        fillEllipse(0, 4, 14, 15, 0, '#a1622b'); ctx.stroke();
+        ctx.fillStyle = '#5d3a1a'; ctx.beginPath(); ctx.arc(0, -4, 15.5, Math.PI, 0); ctx.closePath(); ctx.fill(); ctx.stroke();
+        ctx.lineWidth = 3.2; ctx.beginPath(); ctx.moveTo(0, -19); ctx.lineTo(2, -24); ctx.stroke();
+        fillEllipse(-5, 4, 3.5, 6, -0.1, '#d7a16e');
+        break;
+      }
+      case 'pebble': {
+        ctx.fillStyle = '#607d8b'; ctx.strokeStyle = '#263238'; ctx.lineWidth = 2.4;
+        ctx.beginPath(); ctx.moveTo(-17, 4); ctx.quadraticCurveTo(-15, -13, 4, -13); ctx.quadraticCurveTo(18, -10, 17, 6); ctx.quadraticCurveTo(2, 15, -17, 4); ctx.closePath(); ctx.fill(); ctx.stroke();
+        fillEllipse(-3, -5, 5, 3, -0.2, '#b0bec5');
+        break;
+      }
+      case 'pearl': {
+        const g = ctx.createRadialGradient(-5, -5, 2, 0, 0, 17);
+        g.addColorStop(0, '#ffffff'); g.addColorStop(0.6, '#f8bbd0'); g.addColorStop(1, '#9575cd');
+        fillCircle(0, 0, 16, g); strokeCircle(0, 0, 16, '#7e57c2', 2);
+        break;
+      }
+      case 'konpeito': {
+        ctx.fillStyle = '#ffd54f'; ctx.strokeStyle = '#f57f17'; ctx.lineWidth = 2;
+        ctx.beginPath();
+        for (let i = 0; i < 14; i++) {
+          const a = (Math.PI * 2 * i) / 14, r = i % 2 === 0 ? 18 : 10.5;
+          i === 0 ? ctx.moveTo(Math.cos(a) * r, Math.sin(a) * r) : ctx.lineTo(Math.cos(a) * r, Math.sin(a) * r);
+        }
+        ctx.closePath(); ctx.fill(); ctx.stroke();
+        break;
+      }
+      case 'diamond': {
+        fillPoly([[-11, -14], [11, -14], [18, -4], [0, 16], [-18, -4]], '#4dd0e1', '#006064', 2.2);
+        fillPoly([[-9, -12], [9, -12], [0, -3]], '#e0f7fa');
+        break;
+      }
+      case 'star': {
+        fillCircle(0, 0, 23, 'rgba(255, 245, 120, 0.45)');
+        ctx.fillStyle = '#ffee58'; ctx.strokeStyle = '#f57f17'; ctx.lineWidth = 2.2;
+        ctx.beginPath();
+        for (let i = 0; i < 10; i++) {
+          const a = -Math.PI * 0.5 + (Math.PI * i) / 5, r = i % 2 === 0 ? 18 : 8.2;
+          i === 0 ? ctx.moveTo(Math.cos(a) * r, Math.sin(a) * r) : ctx.lineTo(Math.cos(a) * r, Math.sin(a) * r);
+        }
+        ctx.closePath(); ctx.fill(); ctx.stroke();
+        break;
+      }
+    }
+  }
+
+  function drawParticles() {
+    particles.forEach(p => {
+      ctx.save();
+      ctx.globalAlpha = Math.max(0, p.life);
+      if (p.kind === 'dust' || p.kind === 'spark') fillCircle(p.x, p.y, p.r, p.color);
+      else if (p.kind === 'smoke') {
+        ctx.fillStyle = p.color;
+        ctx.beginPath(); ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2); ctx.arc(p.x + p.r * 0.45, p.y - p.r * 0.25, p.r * 0.72, 0, Math.PI * 2); ctx.fill();
+      } else if (p.kind === 'wind') {
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.8)'; ctx.lineWidth = 3; ctx.lineCap = 'round';
+        ctx.beginPath(); ctx.arc(p.x, p.y, p.r, p.rot, p.rot + Math.PI * 0.85); ctx.stroke();
+      } else if (p.kind === 'fluff') {
+        ctx.translate(p.x, p.y);
+        ctx.rotate(p.rot + Math.sin(timeTick * 0.06) * 0.3);
+        drawFluffSeedShape(p.r);
+      }
+      ctx.restore();
+    });
+  }
+
+  function drawTopBarUI() {
+    ctx.save();
+    fillRRect(18, 14, 256, 64, 32, 'rgba(255, 255, 255, 0.32)');
+    const progRatio = Math.min(1, playProgress / STAGE_THRESHOLDS[3]);
+    fillRRect(36, 66, 220, 7, 3.5, 'rgba(255, 255, 255, 0.38)');
+    fillRRect(36, 66, 220 * progRatio, 7, 3.5, '#ffe066');
+
+    const iconBg = ['#81d4fa', '#29b6f6', '#ff8a65', '#283593'];
+    for (let i = 0; i < 4; i++) {
+      const cx = 56 + i * 60, cy = 41, active = stage === i;
+      ctx.globalAlpha = i <= maxUnlockedStage ? 1.0 : 0.42;
+      fillCircle(cx, cy, active ? 22 : 18, iconBg[i]);
+      if (active) strokeCircle(cx, cy, 22, '#fff59d', 4);
+      if (i === 0) {
+        fillCircle(cx, cy + 2, 9, '#ffd54f');
+        ctx.fillStyle = '#66bb6a'; ctx.fillRect(cx - 12, cy + 6, 24, 6);
+      } else if (i === 1) {
+        ctx.fillStyle = '#ffffff'; ctx.fillRect(cx - 7, cy - 6, 14, 7);
+        fillPoly([[cx - 12, cy + 1], [cx + 12, cy + 1], [cx + 8, cy + 9], [cx - 8, cy + 9]], '#1565c0');
+      } else if (i === 2) {
+        fillCircle(cx + 4, cy - 2, 8, '#ff5722');
+        ctx.fillStyle = '#4a3248'; ctx.fillRect(cx - 10, cy - 5, 8, 15); ctx.fillRect(cx - 1, cy - 1, 8, 11);
+      } else {
+        fillCircle(cx + 2, cy, 9, '#fff59d'); fillCircle(cx - 3, cy - 3, 8, iconBg[3]);
+      }
+    }
+    ctx.restore();
+
+    if (skyCollection.length > 0) {
+      const maxShow = Math.min(10, skyCollection.length), slotW = 78, barW = maxShow * slotW + 28;
+      const startX = W - barW - 18, startY = 14;
+      ctx.save();
+      if (collectionGlowTimer > 0) {
+        const gAlpha = Math.min(1, collectionGlowTimer / 40) * (0.65 + 0.35 * Math.sin(timeTick * 0.22));
+        ctx.shadowColor = '#ffe066';
+        ctx.shadowBlur = 24;
+        fillRRect(startX - 5, startY - 5, barW + 10, 84, 28, `rgba(255, 243, 128, ${0.42 * gAlpha})`);
+        ctx.shadowBlur = 0;
+      }
+      fillRRect(startX, startY, barW, 74, 24, stage === 3 ? 'rgba(255, 255, 255, 0.2)' : 'rgba(255, 255, 255, 0.65)');
+      ctx.strokeStyle = collectionGlowTimer > 0 ? '#ffe066' : 'rgba(255, 255, 255, 0.78)';
+      ctx.lineWidth = collectionGlowTimer > 0 ? 4 : 2.5;
+      ctx.stroke();
+
+      for (let i = 0; i < maxShow; i++) {
+        const entry = skyCollection[i], def = CATALOG.find(c => c.id === entry.typeId);
+        if (!def) continue;
+        const cx = startX + 46 + i * slotW, cy = startY + 32;
+        if (entry.shineTimer > 0) {
+          const sa = Math.min(1, entry.shineTimer / 45) * (0.55 + 0.45 * Math.sin(timeTick * 0.25 + i));
+          fillCircle(cx, cy, 26, `rgba(255, 245, 140, ${0.65 * sa})`);
+        }
+        ctx.save(); ctx.translate(cx, cy);
+        const fit = (34 / Math.max(def.w, def.h)) * entry.popAnim;
+        ctx.scale(fit, fit);
+        drawItemGraphicById(def.id, def.w, def.h);
+        ctx.restore();
+
+        fillRRect(cx - 24, startY + 57, 48, 7, 3.5, 'rgba(0, 0, 0, 0.16)');
+        fillRRect(cx - 24, startY + 57, Math.max(10, 48 * Math.min(1, entry.distanceMeters / 450)), 7, 3.5, entry.feathers === 3 ? '#ffca28' : '#4fc3f7');
+        for (let f = 0; f < entry.feathers; f++) fillEllipse(cx - 14 + f * 12, startY + 13, 4.5, 2.2, -0.4, '#fff59d');
+      }
+      ctx.restore();
+    }
+  }
+
+  initItems();
+  function loop() { update(); draw(); requestAnimationFrame(loop); }
+  requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>
